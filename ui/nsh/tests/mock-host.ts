@@ -373,7 +373,7 @@ export class MockHOpenHost {
       }
       case "about": {
         const d: AboutDomainData = {
-          appVersion: "2.0.0",
+          appVersion: "2.0.1",
           openconnectVersion: "OpenConnect 9.12",
           backend: "anyconnect-rs",
           sdkReady: true,

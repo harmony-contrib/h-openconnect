@@ -136,7 +136,7 @@ fn interactive_sso_uses_upstream_native_auth_session_and_browser_bridge() {
     assert!(WEB_AUTH.contains("set_external_browser_handler"));
     assert!(UI_LIB.contains("register_external_browser_handler"));
     assert!(HOST_SERVICES.contains("NativeAuthSession"));
-    assert!(HOST_SERVICES.contains("from '@nsh/harmonyos'"));
+    assert!(HOST_SERVICES.contains("from \"@nsh/harmonyos\""));
     assert!(HOST_SERVICES.contains("registerExternalBrowserHandler"));
 }
 

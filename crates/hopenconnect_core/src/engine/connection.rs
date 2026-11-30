@@ -23,6 +23,9 @@ impl SessionEngine {
             inner.platform_vpn_running = false;
             inner.platform_vpn_starting = false;
             inner.platform_start_attempt_id.clear();
+            // The previous attempt can no longer deliver a valid Want. Its
+            // durable journal still fences any attached Extension until teardown.
+            inner.platform_vpn_issuer_lease = None;
             inner.platform_start_outcome = PlatformStartOutcome::Idle;
             inner.platform_extension_attached = false;
             inner.platform_session_handoff = None;

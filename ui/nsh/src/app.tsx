@@ -510,7 +510,7 @@ export function HOpenConnectApp(props: { client: CoreClient }) {
           <If when={wide()}>
             <DesktopNavigation
               page={page()}
-              version={props.client.domains.data("about")?.appVersion || "2.0.0"}
+              version={props.client.domains.data("about")?.appVersion || "2.0.1"}
               statusLabel={sidebarStatus().label}
               statusTone={sidebarStatus().tone}
               navigate={switchWorkspace}

@@ -1,8 +1,8 @@
 {
   "name": "H-OpenConnect",
   "id": "com.harmonycontrib.hopenconnect",
-  "version": "2.0.0",
-  "build": 2000000,
+  "version": "2.0.1",
+  "build": 2000001,
   "appearance": "system",
   "window": {
     "title": "H-OpenConnect",

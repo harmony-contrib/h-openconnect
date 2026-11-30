@@ -491,7 +491,12 @@ impl SessionEngine {
             "info",
             format!("platform VPN start transaction {attempt_id}"),
         );
-        self.persist_platform_locked(&mut inner)?;
+        if let Err(error) = self.persist_platform_locked(&mut inner) {
+            drop(inner);
+            // The host has no ID yet and cannot roll back this journal.
+            self.fail_unattached_platform_vpn_start(&attempt_id, error.to_string())?;
+            return Err(error);
+        }
         Ok(attempt_id)
     }
 
@@ -814,8 +819,11 @@ impl SessionEngine {
                 JournalRead::Missing => {
                     let mut inner = self.lock()?;
                     self.sync_platform_locked(&mut inner);
-                    if inner.platform_start_attempt_id == attempt_id
-                        && inner.platform_vpn_cleanup_complete
+                    // A cold UI has no IPC binding to the old Extension. It
+                    // can finish its own cleanup while the OS stop is in flight.
+                    if inner.platform_start_attempt_id.is_empty()
+                        || inner.platform_start_attempt_id == attempt_id
+                            && inner.platform_vpn_cleanup_complete
                     {
                         return Ok(true);
                     }
@@ -1115,6 +1123,34 @@ impl SessionEngine {
         self.fail_platform_vpn_start_if(attempt_id, error, false)
     }
 
+    /// Report a host failure before begin_start returned an attempt ID. A stop
+    /// or newer start intent must retain its own outcome.
+    pub fn fail_prepared_platform_vpn_start(
+        &self,
+        intent_epoch: u64,
+        error: String,
+    ) -> CoreResult<bool> {
+        let mut inner = self.lock()?;
+        if intent_epoch == 0
+            || inner.platform_vpn_intent_epoch != intent_epoch
+            || inner.snapshot.lifecycle != ConnectionLifecycle::Establishing
+            || !inner.platform_start_attempt_id.is_empty()
+            || inner.platform_session_handoff.is_none()
+        {
+            return Ok(false);
+        }
+        #[cfg(feature = "native-anyconnect")]
+        if inner.running_native.is_some() {
+            return Ok(false);
+        }
+        #[cfg(feature = "native-anyconnect")]
+        let _ = self.apply_platform_vpn_failed_locked(&mut inner, error)?;
+        #[cfg(not(feature = "native-anyconnect"))]
+        self.apply_platform_vpn_failed_locked(&mut inner, error)?;
+        self.persist_platform_locked(&mut inner)?;
+        Ok(true)
+    }
+
     fn fail_platform_vpn_start_if(
         &self,
         attempt_id: &str,
@@ -1275,6 +1311,20 @@ impl SessionEngine {
             }
         };
         let attempt_id = journal.attempt_id.clone();
+        if retained_stop_attempt.is_none()
+            && inner.platform_start_attempt_id.is_empty()
+            && journal.phase == PlatformVpnOwnerPhase::Pending
+        {
+            // An orphaned, never-attached attempt may have no OS VPN to stop.
+            // Hold its released issuer lease while checking Pending under the
+            // journal lock. If attachment won the race, use normal teardown.
+            let path = platform_owner_lease_path(&inner, PlatformVpnOwnerLeaseRole::Issuer);
+            if let Some(_lease) = crate::platform_owner::lock_released_owner_lease(&path)? {
+                if crate::platform_owner::delete_pending_exact(&journal_path, &attempt_id)? {
+                    return Ok(String::new());
+                }
+            }
+        }
         if inner.platform_start_attempt_id.is_empty() || inner.platform_vpn_cleanup_complete {
             self.push_diag_locked(
                 &mut inner,
