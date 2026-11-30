@@ -77,6 +77,140 @@ async fn dry_run_prepare_connect_succeeds() {
 }
 
 #[tokio::test]
+async fn upgraded_client_retires_unattached_owner_before_starting_again() {
+    let dir = tempdir().unwrap();
+    {
+        let old = SessionEngine::new();
+        old.configure_home(dir.path()).unwrap();
+        begin_platform_vpn_start(&old);
+    }
+    let engine = SessionEngine::new();
+    engine.configure_home(dir.path()).unwrap();
+    let mut profile = ConnectionProfile::new_draft();
+    profile.name = "Upgrade".into();
+    profile.server = "vpn.example.com".into();
+    engine
+        .prepare_connect(ConnectRequest {
+            profile,
+            dry_run: true,
+        })
+        .await
+        .unwrap();
+    let intent = engine.advance_platform_vpn_intent().unwrap();
+    assert!(engine
+        .claim_current_platform_vpn_stop(intent)
+        .unwrap()
+        .is_empty());
+    assert!(!engine.is_platform_vpn_stop_current(intent, "").unwrap());
+    assert!(!dir.path().join("runtime/platform-vpn-owner.json").exists());
+    assert!(engine.lock().unwrap().platform_session_handoff.is_some());
+    #[cfg(target_os = "linux")]
+    assert!(engine.begin_platform_vpn_start_for_intent(intent).is_ok());
+}
+
+#[test]
+fn live_pending_issuer_still_requires_confirmed_os_stop() {
+    let dir = tempdir().unwrap();
+    let old = SessionEngine::new();
+    old.configure_home(dir.path()).unwrap();
+    let previous_id = begin_platform_vpn_start(&old);
+    let engine = SessionEngine::new();
+    engine.configure_home(dir.path()).unwrap();
+    let intent = engine.advance_platform_vpn_intent().unwrap();
+    assert_eq!(
+        engine.claim_current_platform_vpn_stop(intent).unwrap(),
+        previous_id
+    );
+    assert!(engine
+        .is_platform_vpn_stop_current(intent, &previous_id)
+        .unwrap());
+    assert!(dir.path().join("runtime/platform-vpn-owner.json").exists());
+}
+
+#[tokio::test]
+async fn cold_client_accepts_cleanup_completed_by_the_old_extension() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("runtime/platform-vpn-owner.json");
+    let old = SessionEngine::new();
+    old.configure_home(dir.path()).unwrap();
+    let previous_id = begin_platform_vpn_start(&old);
+    let JournalRead::Present(owner) = crate::platform_owner::read(&path).unwrap() else {
+        panic!("expected pending owner");
+    };
+    let extension = ProcessIdentity {
+        boot_id: owner.issuer.boot_id.clone(),
+        pid: 42,
+        start_time: 500,
+    };
+    crate::platform_owner::upgrade_attached_exact(
+        &path,
+        &previous_id,
+        owner.issuer,
+        extension.clone(),
+    )
+    .unwrap();
+    drop(old);
+
+    let engine = SessionEngine::new();
+    engine.configure_home(dir.path()).unwrap();
+    let intent = engine.advance_platform_vpn_intent().unwrap();
+    assert_eq!(
+        engine.claim_current_platform_vpn_stop(intent).unwrap(),
+        previous_id
+    );
+    assert!(engine
+        .begin_platform_vpn_os_stop(intent, &previous_id)
+        .unwrap());
+    assert!(crate::platform_owner::delete_exact(&path, &previous_id, Some(extension)).unwrap());
+    assert!(engine
+        .complete_platform_vpn_os_stop(intent, &previous_id)
+        .unwrap());
+    assert!(engine
+        .recover_platform_vpn_cleanup_after_confirmed_stop(&previous_id)
+        .await
+        .unwrap());
+}
+
+#[tokio::test]
+async fn prepared_start_failure_is_visible_and_scoped_to_the_current_intent() {
+    let dir = tempdir().unwrap();
+    let engine = SessionEngine::new();
+    engine.configure_home(dir.path()).unwrap();
+    let mut profile = ConnectionProfile::new_draft();
+    profile.name = "Retry".into();
+    profile.server = "vpn.example.com".into();
+    let request = ConnectRequest {
+        profile,
+        dry_run: true,
+    };
+    engine.prepare_connect(request.clone()).await.unwrap();
+    let stale = engine.advance_platform_vpn_intent().unwrap();
+    let current = engine.advance_platform_vpn_intent().unwrap();
+    assert!(!engine
+        .fail_prepared_platform_vpn_start(stale, "stale".into())
+        .unwrap());
+    assert_eq!(
+        engine.snapshot().unwrap().lifecycle,
+        ConnectionLifecycle::Establishing
+    );
+    assert!(engine
+        .fail_prepared_platform_vpn_start(current, "could not stop old tunnel".into())
+        .unwrap());
+    let snapshot = engine.snapshot().unwrap();
+    assert_eq!(snapshot.lifecycle, ConnectionLifecycle::Failed);
+    assert_eq!(
+        snapshot.last_error.as_deref(),
+        Some("could not stop old tunnel")
+    );
+    assert!(!engine.platform_status_meta().unwrap().1);
+    assert!(engine.lock().unwrap().platform_session_handoff.is_none());
+    assert!(!engine
+        .fail_prepared_platform_vpn_start(current, "late".into())
+        .unwrap());
+    engine.prepare_connect(request).await.unwrap();
+}
+
+#[tokio::test]
 async fn dry_run_invalid_server_fails() {
     let engine = SessionEngine::new();
     let dir = tempdir().unwrap();

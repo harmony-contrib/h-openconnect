@@ -2,6 +2,13 @@
 
 All notable changes to H-OpenConnect are documented in this file.
 
+## [2.0.1] - 2026-11-30
+
+### Fixed
+
+- Recover unfinished tunnel sessions when connecting after an upgrade.
+- Show startup errors when a tunnel cannot be started after authentication.
+
 ## [2.0.0] - 2026-11-24
 
 ### Added

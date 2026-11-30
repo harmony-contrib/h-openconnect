@@ -449,6 +449,16 @@ pub fn fail_platform_vpn_start(attempt_id: String, error: String) -> Result<bool
 }
 
 #[napi]
+pub fn fail_prepared_platform_vpn_start(intent_epoch: String, error: String) -> Result<bool> {
+    shared_engine()
+        .fail_prepared_platform_vpn_start(
+            parse_positive_u64(&intent_epoch, "VPN intent epoch")?,
+            error,
+        )
+        .map_err(to_napi_error)
+}
+
+#[napi]
 pub fn fail_unattached_platform_vpn_start(attempt_id: String, error: String) -> Result<bool> {
     shared_engine()
         .fail_unattached_platform_vpn_start(&attempt_id, error)

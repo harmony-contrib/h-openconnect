@@ -62,6 +62,8 @@ export declare function failPlatformVpnOsStop(intentEpoch: string, attemptId: st
 
 export declare function failPlatformVpnStart(attemptId: string, error: string): boolean
 
+export declare function failPreparedPlatformVpnStart(intentEpoch: string, error: string): boolean
+
 export declare function failUnattachedPlatformVpnStart(attemptId: string, error: string): boolean
 
 /** Complete local disconnect cleanup after platform VPN stop finishes. */

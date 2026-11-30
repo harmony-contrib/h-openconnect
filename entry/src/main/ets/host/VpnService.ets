@@ -165,6 +165,16 @@ export class VpnService {
       ) {
         throw new Error("connection start request was superseded");
       }
+      const previousId = hopenconnectUi.claimCurrentPlatformVpnStop(intentEpoch);
+      if (
+        previousId.length > 0 ||
+        hopenconnectUi.isPlatformVpnStopCurrent(intentEpoch, previousId)
+      ) {
+        const stopped = await this.performStopVpn(previousId, intentEpoch, false);
+        if (!stopped || !hopenconnectUi.isPlatformVpnIntentCurrent(intentEpoch)) {
+          throw new Error("connection start request was superseded");
+        }
+      }
       attemptId = hopenconnectUi.beginPlatformVpnStartForIntent(intentEpoch);
       this.activeVpnStartAttemptId = attemptId;
       const sharedMemory = this.platformSharedMemory;
@@ -193,17 +203,19 @@ export class VpnService {
       hilog.info(LOG_DOMAIN, LOG_TAG, "tunnel start completed attempt %{public}s", attemptId);
     } catch (err) {
       const message = describeError(err) || "request connection start failed";
-      if (attemptId.length > 0) {
-        try {
+      try {
+        if (attemptId.length > 0) {
           hopenconnectUi.failPlatformVpnStart(attemptId, message);
-        } catch (innerErr) {
-          hilog.error(
-            LOG_DOMAIN,
-            LOG_TAG,
-            "publish start failure failed %{public}s",
-            describeError(innerErr),
-          );
+        } else {
+          hopenconnectUi.failPreparedPlatformVpnStart(intentEpoch, message);
         }
+      } catch (innerErr) {
+        hilog.error(
+          LOG_DOMAIN,
+          LOG_TAG,
+          "publish start failure failed %{public}s",
+          describeError(innerErr),
+        );
       }
       hilog.error(LOG_DOMAIN, LOG_TAG, "request tunnel start failed %{public}s", message);
       throw new Error(message);

@@ -63,7 +63,17 @@ fn standard_start_bootstraps_without_descriptors_then_hands_off_the_session() {
     assert!(request.contains("await this.startupVpnPreparation"));
     assert!(VPN_EMULATOR_COMPATIBILITY.contains("updateVpnAuthorizedState"));
     assert!(VPN_EMULATOR_COMPATIBILITY.contains("BuildProfile.DEBUG"));
-    assert!(!perform_start.contains("claimCurrentPlatformVpnStop(intentEpoch)"));
+    let claim = perform_start
+        .find("claimCurrentPlatformVpnStop(intentEpoch)")
+        .unwrap();
+    let cleanup = perform_start
+        .find("await this.performStopVpn(previousId, intentEpoch, false)")
+        .unwrap();
+    let begin = perform_start
+        .find("beginPlatformVpnStartForIntent(intentEpoch)")
+        .unwrap();
+    assert!(claim < cleanup && cleanup < begin);
+    assert!(perform_start.contains("failPreparedPlatformVpnStart(intentEpoch, message)"));
 
     let extension = section(
         VPN_ABILITY,
@@ -153,7 +163,7 @@ fn extension_rebinds_event_waiter_and_has_bounded_start_operations() {
     assert!(start.contains("PLATFORM_OPERATION_TIMEOUT_MS"));
     assert!(VPN_ABILITY.contains("setInterval"));
     assert!(VPN_ABILITY.contains("reconcileExtensionTerminal"));
-    assert!(VPN_ABILITY.contains("lifecycle !== 'stopping'"));
+    assert!(VPN_ABILITY.contains("lifecycle !== \"stopping\""));
 }
 
 #[test]
@@ -233,7 +243,7 @@ fn stale_wants_and_terminal_cleanup_are_attempt_scoped_before_mutation() {
     );
     assert!(stop.contains("claimCurrentPlatformVpnStop(intentEpoch)"));
     assert!(stop.contains("performStopVpn(recoverableSessionId, intentEpoch, true)"));
-    assert!(stop.contains("performStopVpn(sessionId, intentEpoch, false)"));
+    assert!(stop.contains("performStopVpn(sessionId, intentEpoch, bestEffort)"));
     assert!(stop.contains("requestPlatformVpnStop(sessionId)"));
     assert!(stop.contains("beginPlatformVpnOsStop(intentEpoch, sessionId)"));
     assert!(stop.contains("completePlatformVpnOsStop(intentEpoch, sessionId)"));
@@ -245,7 +255,7 @@ fn stale_wants_and_terminal_cleanup_are_attempt_scoped_before_mutation() {
 
 #[test]
 fn first_authorization_want_unwraps_nested_parameters_and_descriptors() {
-    assert!(VPN_CONFIG.contains("const HOPEN_SYSTEM_PARAMETERS_KEY = 'myParams'"));
+    assert!(VPN_CONFIG.contains("const HOPEN_SYSTEM_PARAMETERS_KEY = \"myParams\""));
     assert!(VPN_CONFIG.contains("function readVpnParameters"));
     assert!(VPN_CONFIG.contains("readFileDescriptorParameter"));
     assert!(VPN_CONFIG.contains("readPlatformStartAttemptId"));
