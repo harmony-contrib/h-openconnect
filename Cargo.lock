@@ -14,8 +14,7 @@ dependencies = [
 [[package]]
 name = "anyconnect"
 version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36f42ba06fabd2eacb03c910fb1e528f038a23711acc6d89a42752180af168e9"
+source = "git+https://github.com/networks-rs/anyconnect-rs.git?rev=e8681087e28d165479ecb17610ac3bb0cd6ba1ef#e8681087e28d165479ecb17610ac3bb0cd6ba1ef"
 dependencies = [
  "anyconnect-sys",
  "hickory-resolver",
@@ -26,8 +25,7 @@ dependencies = [
 [[package]]
 name = "anyconnect-sys"
 version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "423966cb8467034baa010a28751554a046329fe34cb5d427bd113b53c26ff109"
+source = "git+https://github.com/networks-rs/anyconnect-rs.git?rev=e8681087e28d165479ecb17610ac3bb0cd6ba1ef#e8681087e28d165479ecb17610ac3bb0cd6ba1ef"
 dependencies = [
  "bindgen",
  "cc",
@@ -443,6 +441,7 @@ dependencies = [
  "anyconnect",
  "libc",
  "ohos-ashmem-binding",
+ "roxmltree",
  "serde",
  "serde_json",
  "tempfile",
@@ -1045,6 +1044,12 @@ dependencies = [
  "untrusted",
  "windows-sys 0.52.0",
 ]
+
+[[package]]
+name = "roxmltree"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
 
 [[package]]
 name = "rustc-hash"

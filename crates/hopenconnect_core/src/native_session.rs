@@ -12,11 +12,28 @@ use crate::client_identity::{
 use crate::error::{CoreError, CoreResult};
 use crate::model::{
     AuthChallenge, AuthChallengeReply, AuthField, AuthFieldChoice, AuthFieldKind,
-    AuthGroupDiscovery, ConnectionProfile, NetworkSnapshot, SessionStats, VpnOptions,
+    AuthGroupDiscovery, ConnectionProfile, DisconnectReason, NetworkSnapshot, SessionStats,
+    VpnOptions,
 };
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
+
+const DEFAULT_DPD_MIN_SECONDS: u64 = 30;
+const MAINLOOP_RECONNECT_TIMEOUT_SECS: i32 = 45;
+const MAINLOOP_RECONNECT_INTERVAL_SECS: i32 = 3;
+
+const LOOP_CTRL_NONE: u8 = 0;
+const LOOP_CTRL_RECONNECT_ON_PAUSE: u8 = 1;
+const LOOP_CTRL_NETWORK_LOST: u8 = 2;
+const LOOP_CTRL_VPN_REVOKED: u8 = 3;
+
+#[derive(Debug, Default, Clone)]
+struct SessionIdentity {
+    generation: u64,
+    attempt_id: String,
+}
 
 /// Live statistics mirrored from OpenConnect's stats callback / OC_CMD_STATS.
 #[derive(Debug, Default)]
@@ -37,6 +54,11 @@ pub struct PendingNativeSession {
     /// The exact ArkTS protect registration captured when this Client was
     /// built. It must not follow the mutable global slot across reconnects.
     protect_monitor: Option<crate::platform_protect::ProtectMonitor>,
+    /// Populated by `spawn_mainloop` so reconnect callbacks target the exact
+    /// owning generation and attempt.
+    session_identity: Arc<Mutex<Option<SessionIdentity>>>,
+    /// AnyConnect XML profile bytes pushed by the headend during authentication.
+    pub downloaded_server_profile: Option<Vec<u8>>,
 }
 
 #[cfg(test)]
@@ -48,6 +70,8 @@ pub(crate) fn test_pending_native_session() -> PendingNativeSession {
         traffic: Arc::new(Mutex::new(SharedTraffic::default())),
         setup_dtls_after_tun: false,
         protect_monitor: None,
+        session_identity: Arc::new(Mutex::new(None)),
+        downloaded_server_profile: None,
     }
 }
 
@@ -58,6 +82,7 @@ pub struct RunningNativeSession {
     generation: u64,
     attempt_id: String,
     protect_monitor: Option<crate::platform_protect::ProtectMonitor>,
+    loop_control: Arc<AtomicU8>,
 }
 
 impl RunningNativeSession {
@@ -81,7 +106,41 @@ impl RunningNativeSession {
     }
 
     pub fn cancel(&self) {
+        let _ = self.loop_control.compare_exchange(
+            LOOP_CTRL_RECONNECT_ON_PAUSE,
+            LOOP_CTRL_NONE,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
         let _ = self.command.send(anyconnect::Command::Cancel);
+    }
+
+    pub fn cancel_for_network_lost(&self) {
+        self.loop_control
+            .store(LOOP_CTRL_NETWORK_LOST, Ordering::SeqCst);
+        let _ = self.command.send(anyconnect::Command::Cancel);
+    }
+
+    pub fn cancel_for_vpn_revoked(&self) {
+        self.loop_control
+            .store(LOOP_CTRL_VPN_REVOKED, Ordering::SeqCst);
+        let _ = self.command.send(anyconnect::Command::Cancel);
+    }
+
+    pub fn request_network_reconnect(&self) {
+        let updated = self
+            .loop_control
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+                if current == LOOP_CTRL_NONE || current == LOOP_CTRL_RECONNECT_ON_PAUSE {
+                    Some(LOOP_CTRL_RECONNECT_ON_PAUSE)
+                } else {
+                    None
+                }
+            })
+            .is_ok();
+        if updated {
+            let _ = self.command.send(anyconnect::Command::Pause);
+        }
     }
 
     pub fn join(self, timeout: Duration) -> CoreResult<()> {
@@ -129,6 +188,7 @@ impl RunningNativeSession {
 /// Pass `None` for non-interactive paths (VPN extension re-auth).
 pub fn authenticate(
     profile: &ConnectionProfile,
+    home: &std::path::Path,
     interaction: Option<Arc<AuthInteraction>>,
 ) -> CoreResult<PendingNativeSession> {
     use anyconnect::{Client, LogLevel, Statistics};
@@ -154,6 +214,9 @@ pub fn authenticate(
     let auth_form_error = Arc::new(Mutex::new(None::<String>));
     let callback_error = Arc::clone(&auth_form_error);
     let mut auth_form_state = AuthFormState::default();
+    let downloaded_server_profile = Arc::new(Mutex::new(None::<Vec<u8>>));
+    let downloaded_xml_cb = Arc::clone(&downloaded_server_profile);
+    let legacy_home = home.to_path_buf();
 
     let user_agent = effective_user_agent(profile);
     let mut builder = Client::builder()
@@ -176,7 +239,14 @@ pub fn authenticate(
                 error.fingerprint.as_deref(),
             )
         })
-        .config_handler(persist_server_config)
+        .config_handler(move |config| {
+            if let Ok(mut slot) = downloaded_xml_cb.lock() {
+                *slot = Some(config.to_vec());
+            }
+            let legacy_path = legacy_home.join("anyconnect-server-profile.xml");
+            let _ = crate::private_fs::write_atomic_private(&legacy_path, config);
+            anyconnect::ConfigWriteResult::Accepted
+        })
         .statistics_handler(move |stats: Statistics| {
             if let Ok(mut guard) = traffic_cb.lock() {
                 guard.stats.bytes_sent = stats.transmitted_bytes;
@@ -226,6 +296,9 @@ pub fn authenticate(
     client.set_auth_group(
         (!configured_auth_group.is_empty()).then_some(configured_auth_group.as_str()),
     )?;
+    if let Some(cached_sha1) = crate::server_profile::cached_xml_sha1(home, &url) {
+        let _ = client.set_xml_config_sha1(&cached_sha1);
+    }
     apply_openconnect_prefs(&mut client, profile, accept_untrusted)?;
 
     client.obtain_cookie().map_err(|err| {
@@ -309,6 +382,10 @@ pub fn authenticate(
     // Drop Client without an open CSTP session so the headend keeps the cookie
     // usable for the extension process. Do not call logout/reset first.
     drop(client);
+    let downloaded_server_profile = downloaded_server_profile
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
 
     Ok(PendingNativeSession {
         client: None,
@@ -317,6 +394,8 @@ pub fn authenticate(
         traffic,
         setup_dtls_after_tun: false,
         protect_monitor: None,
+        session_identity: Arc::new(Mutex::new(None)),
+        downloaded_server_profile,
     })
 }
 
@@ -514,9 +593,12 @@ fn apply_openconnect_prefs(
     client.set_external_auth_allowed(wants_external_browser(profile));
     client.set_xml_post(!profile.disable_xml_post);
     client.set_perfect_forward_secrecy(profile.require_pfs);
-    if profile.dpd_seconds > 0 {
-        client.set_dpd_minimum(Some(Duration::from_secs(u64::from(profile.dpd_seconds))))?;
-    }
+    let effective_dpd_seconds = if profile.dpd_seconds > 0 {
+        u64::from(profile.dpd_seconds)
+    } else {
+        DEFAULT_DPD_MIN_SECONDS
+    };
+    client.set_dpd_minimum(Some(Duration::from_secs(effective_dpd_seconds)))?;
     if profile.mtu > 0 {
         client.set_requested_mtu(Some(profile.mtu))?;
     }
@@ -1173,6 +1255,9 @@ fn resume_from_options_once(options: &VpnOptions) -> CoreResult<PendingNativeSes
     let traffic_cb = Arc::clone(&traffic);
     let protect_monitor = crate::platform_protect::begin_operation()?;
     let client_protect_monitor = protect_monitor.clone();
+    let session_identity = Arc::new(Mutex::new(None::<SessionIdentity>));
+    let reconnecting_identity = Arc::clone(&session_identity);
+    let reconnected_identity = Arc::clone(&session_identity);
 
     if !has_cookie {
         return Err(CoreError::msg(
@@ -1226,6 +1311,26 @@ fn resume_from_options_once(options: &VpnOptions) -> CoreResult<PendingNativeSes
         .protect_socket_handler(move |fd| {
             if let Some(monitor) = client_protect_monitor.as_ref() {
                 monitor.invoke(fd);
+            }
+        })
+        .reconnecting_handler(move || {
+            if let Some(identity) = reconnecting_identity
+                .lock()
+                .ok()
+                .and_then(|slot| slot.clone())
+            {
+                let _ = crate::engine::shared_engine()
+                    .on_native_reconnecting(identity.generation, &identity.attempt_id);
+            }
+        })
+        .reconnected_handler(move || {
+            if let Some(identity) = reconnected_identity
+                .lock()
+                .ok()
+                .and_then(|slot| slot.clone())
+            {
+                let _ = crate::engine::shared_engine()
+                    .on_native_reconnected(identity.generation, &identity.attempt_id);
             }
         });
     let browser_cancel: Option<Arc<Mutex<Option<anyconnect::CommandHandle>>>> = options
@@ -1360,6 +1465,8 @@ fn resume_from_options_once(options: &VpnOptions) -> CoreResult<PendingNativeSes
         traffic,
         setup_dtls_after_tun: options.use_dtls,
         protect_monitor,
+        session_identity,
+        downloaded_server_profile: None,
     })
 }
 
@@ -1381,6 +1488,7 @@ pub fn spawn_mainloop(
         traffic,
         setup_dtls_after_tun,
         protect_monitor,
+        session_identity,
         ..
     } = pending;
     let mut client = client.ok_or_else(|| {
@@ -1409,23 +1517,76 @@ pub fn spawn_mainloop(
     if let Some(monitor) = protect_monitor.as_ref() {
         monitor.clear_error()?;
     }
+    if let Ok(mut slot) = session_identity.lock() {
+        *slot = Some(SessionIdentity {
+            generation: session_generation,
+            attempt_id: attempt_id.clone(),
+        });
+    }
     let worker_protect_monitor = protect_monitor.clone();
+    let loop_control = Arc::new(AtomicU8::new(LOOP_CTRL_NONE));
+    let worker_loop_control = Arc::clone(&loop_control);
 
     let join = std::thread::Builder::new()
         .name("hopenconnect-mainloop".to_owned())
         .spawn(move || {
-            // 300s reconnect timeout, 10s interval — same order of magnitude as
-            // the openconnect CLI defaults for interactive clients.
-            let mut result = client.run_mainloop(300, 10).map_err(CoreError::from);
-            if let Err(error) =
-                crate::platform_protect::finish_operation(worker_protect_monitor.as_ref())
-            {
-                result = Err(error);
+            let final_result: CoreResult<()>;
+            let exit_reason: DisconnectReason;
+            loop {
+                let mut step_result = client
+                    .run_mainloop(
+                        MAINLOOP_RECONNECT_TIMEOUT_SECS,
+                        MAINLOOP_RECONNECT_INTERVAL_SECS,
+                    )
+                    .map_err(CoreError::from);
+                if worker_loop_control.load(Ordering::SeqCst) == LOOP_CTRL_RECONNECT_ON_PAUSE
+                    && step_result.is_ok()
+                    && worker_loop_control
+                        .compare_exchange(
+                            LOOP_CTRL_RECONNECT_ON_PAUSE,
+                            LOOP_CTRL_NONE,
+                            Ordering::SeqCst,
+                            Ordering::SeqCst,
+                        )
+                        .is_ok()
+                {
+                    // Refresh DNS / peer_addr before re-entering OpenConnect's
+                    // mainloop so a Wi-Fi <-> cellular or IPv4 <-> IPv6 handoff
+                    // does not keep retrying a stale resolved peer address.
+                    if let Some(host) = client.hostname() {
+                        let _ = client.set_hostname(Some(&host));
+                    }
+                    if let Some(monitor) = worker_protect_monitor.as_ref() {
+                        let _ = monitor.clear_error();
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                    continue;
+                }
+                exit_reason = match worker_loop_control.load(Ordering::SeqCst) {
+                    LOOP_CTRL_NETWORK_LOST => DisconnectReason::NetworkLost,
+                    LOOP_CTRL_VPN_REVOKED => DisconnectReason::VpnRevoked,
+                    _ => DisconnectReason::None,
+                };
+                if matches!(
+                    exit_reason,
+                    DisconnectReason::NetworkLost | DisconnectReason::VpnRevoked
+                ) {
+                    step_result = Ok(());
+                } else if let Err(error) =
+                    crate::platform_protect::finish_operation(worker_protect_monitor.as_ref())
+                {
+                    step_result = Err(error);
+                }
+                final_result = step_result;
+                break;
             }
-            let error = result.as_ref().err().map(ToString::to_string);
-            let _ =
-                crate::engine::shared_engine().on_native_session_ended(session_generation, error);
-            result
+            let error = final_result.as_ref().err().map(ToString::to_string);
+            let _ = crate::engine::shared_engine().on_native_session_ended_with_reason(
+                session_generation,
+                error,
+                exit_reason,
+            );
+            final_result
         })
         .map_err(|err| CoreError::msg(format!("failed to spawn mainloop thread: {err}")))?;
 
@@ -1436,6 +1597,7 @@ pub fn spawn_mainloop(
         generation: session_generation,
         attempt_id,
         protect_monitor,
+        loop_control,
     })
 }
 

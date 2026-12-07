@@ -31,6 +31,7 @@ impl SessionEngine {
             inner.platform_session_handoff = None;
             inner.generation += 1;
             let generation = inner.generation;
+            inner.snapshot.disconnect_reason = DisconnectReason::None;
             self.set_lifecycle_locked(&mut inner, ConnectionLifecycle::Connecting, None);
             inner.snapshot.stats = SessionStats::default();
             self.push_diag_locked(
@@ -58,6 +59,13 @@ impl SessionEngine {
         match result {
             Ok(prepared) => {
                 inner.snapshot.pending_auth = None;
+                if let Some(xml) = prepared.downloaded_server_profile.as_deref() {
+                    self.apply_downloaded_server_profile_locked(
+                        &mut inner,
+                        &request.profile.server_url(),
+                        xml,
+                    );
+                }
                 inner.snapshot.network = prepared.network.clone();
                 inner.last_vpn_options = prepared.options.clone();
                 inner.snapshot.stats.assigned_ip = prepared
@@ -303,6 +311,7 @@ impl SessionEngine {
                 inner.platform_start_outcome = PlatformStartOutcome::Connected;
             }
             inner.connected_at = Some(Instant::now());
+            inner.snapshot.disconnect_reason = DisconnectReason::None;
             self.set_lifecycle_locked(&mut inner, ConnectionLifecycle::Connected, None);
             self.push_diag_locked(
                 &mut inner,
@@ -324,6 +333,7 @@ impl SessionEngine {
                 inner.platform_start_outcome = PlatformStartOutcome::Connected;
             }
             inner.connected_at = Some(Instant::now());
+            inner.snapshot.disconnect_reason = DisconnectReason::None;
             self.set_lifecycle_locked(&mut inner, ConnectionLifecycle::Connected, None);
             self.push_diag_locked(
                 &mut inner,
@@ -384,7 +394,9 @@ impl SessionEngine {
             }
             let was_active_tunnel = matches!(
                 inner.snapshot.lifecycle,
-                ConnectionLifecycle::Connected | ConnectionLifecycle::Disconnecting
+                ConnectionLifecycle::Connected
+                    | ConnectionLifecycle::Reconnecting
+                    | ConnectionLifecycle::Disconnecting
             ) || inner.platform_vpn_running;
 
             // Unblock any auth worker waiting on a challenge form.
@@ -393,6 +405,11 @@ impl SessionEngine {
             inner.platform_vpn_starting = false;
             inner.platform_vpn_running = false;
             inner.platform_stop_requested = true;
+            if expected_attempt_id.is_none()
+                || inner.snapshot.disconnect_reason == DisconnectReason::None
+            {
+                inner.snapshot.disconnect_reason = DisconnectReason::User;
+            }
             if inner.platform_start_outcome != PlatformStartOutcome::Failed {
                 inner.platform_start_outcome = PlatformStartOutcome::Cancelled;
             }
@@ -457,7 +474,9 @@ impl SessionEngine {
             }
             if matches!(
                 inner.snapshot.lifecycle,
-                ConnectionLifecycle::Disconnecting | ConnectionLifecycle::Connected
+                ConnectionLifecycle::Disconnecting
+                    | ConnectionLifecycle::Connected
+                    | ConnectionLifecycle::Reconnecting
             ) {
                 inner.platform_vpn_running = false;
                 inner.platform_vpn_starting = false;
@@ -473,11 +492,75 @@ impl SessionEngine {
         Ok(true)
     }
 
+    /// Called when OpenConnect enters its in-session reconnect loop after an
+    /// abrupt socket drop, DPD timeout, or network switch pause/resume.
+    pub fn on_native_reconnecting(
+        &self,
+        session_generation: u64,
+        attempt_id: &str,
+    ) -> CoreResult<()> {
+        let mut inner = self.lock()?;
+        if inner.generation != session_generation
+            || inner.platform_start_attempt_id != attempt_id
+            || inner.platform_stop_requested
+            || inner.platform_start_outcome != PlatformStartOutcome::Connected
+            || !inner.snapshot.lifecycle.is_tunnel_live()
+        {
+            return Ok(());
+        }
+        if inner.snapshot.lifecycle != ConnectionLifecycle::Reconnecting {
+            inner.snapshot.disconnect_reason = DisconnectReason::None;
+            self.set_lifecycle_locked(&mut inner, ConnectionLifecycle::Reconnecting, None);
+            self.push_diag_locked(
+                &mut inner,
+                "info",
+                "tunnel connection interrupted; reconnecting",
+            );
+            self.persist_platform_locked(&mut inner)?;
+        }
+        Ok(())
+    }
+
+    /// Called when OpenConnect re-establishes CSTP inside `ssl_reconnect()`.
+    pub fn on_native_reconnected(
+        &self,
+        session_generation: u64,
+        attempt_id: &str,
+    ) -> CoreResult<()> {
+        let mut inner = self.lock()?;
+        if inner.generation != session_generation
+            || inner.platform_start_attempt_id != attempt_id
+            || inner.platform_stop_requested
+            || inner.platform_start_outcome != PlatformStartOutcome::Connected
+            || !inner.snapshot.lifecycle.is_tunnel_live()
+        {
+            return Ok(());
+        }
+        if inner.snapshot.lifecycle != ConnectionLifecycle::Connected {
+            inner.snapshot.disconnect_reason = DisconnectReason::None;
+            self.set_lifecycle_locked(&mut inner, ConnectionLifecycle::Connected, None);
+            self.push_diag_locked(&mut inner, "info", "tunnel reconnected");
+            self.persist_platform_locked(&mut inner)?;
+        }
+        Ok(())
+    }
+
     /// Called when the mainloop thread exits unexpectedly (peer hangup, error).
     pub fn on_native_session_ended(
         &self,
         session_generation: u64,
         error: Option<String>,
+    ) -> CoreResult<()> {
+        self.on_native_session_ended_with_reason(session_generation, error, DisconnectReason::None)
+    }
+
+    /// Called when the mainloop thread exits, preserving any platform-triggered
+    /// disconnect cause such as complete network loss or system VPN revocation.
+    pub fn on_native_session_ended_with_reason(
+        &self,
+        session_generation: u64,
+        error: Option<String>,
+        reason: DisconnectReason,
     ) -> CoreResult<()> {
         let mut inner = self.lock()?;
         if inner.generation != session_generation {
@@ -506,7 +589,21 @@ impl SessionEngine {
         );
         if already_terminal {
             // A UI terminal verdict or explicit disconnect owns the outcome.
+        } else if matches!(
+            reason,
+            DisconnectReason::NetworkLost | DisconnectReason::VpnRevoked
+        ) {
+            inner.snapshot.disconnect_reason = reason;
+            inner.platform_start_outcome = PlatformStartOutcome::Cancelled;
+            self.set_lifecycle_locked(&mut inner, ConnectionLifecycle::Disconnected, None);
+            let message = match reason {
+                DisconnectReason::NetworkLost => "disconnected after physical network loss",
+                DisconnectReason::VpnRevoked => "disconnected after system tunnel revocation",
+                _ => "disconnected",
+            };
+            self.push_diag_locked(&mut inner, "info", message);
         } else if let Some(message) = error {
+            inner.snapshot.disconnect_reason = DisconnectReason::Error;
             inner.platform_start_outcome = PlatformStartOutcome::Failed;
             self.set_lifecycle_locked(
                 &mut inner,
@@ -516,6 +613,7 @@ impl SessionEngine {
             self.push_diag_locked(&mut inner, "error", message.clone());
         } else if was_connected_owner {
             const MESSAGE: &str = "native VPN worker is not running";
+            inner.snapshot.disconnect_reason = DisconnectReason::Error;
             inner.platform_start_outcome = PlatformStartOutcome::Failed;
             self.set_lifecycle_locked(
                 &mut inner,
@@ -723,6 +821,7 @@ impl SessionEngine {
         Ok(PreparedConnect {
             network,
             options,
+            downloaded_server_profile: None,
             #[cfg(feature = "native-anyconnect")]
             pending: None,
         })
@@ -731,7 +830,7 @@ impl SessionEngine {
     async fn prepare_native(&self, profile: &ConnectionProfile) -> CoreResult<PreparedConnect> {
         #[cfg(feature = "native-anyconnect")]
         {
-            {
+            let home = {
                 let mut inner = self.lock()?;
                 self.set_lifecycle_locked(&mut inner, ConnectionLifecycle::Authenticating, None);
                 self.push_diag_locked(
@@ -739,19 +838,22 @@ impl SessionEngine {
                     "info",
                     "authenticate in UI process and hand off the resulting cookie",
                 );
-            }
+                inner.home.clone()
+            };
             let profile = profile.clone();
             let interaction = Arc::clone(&self.auth);
-            let pending = tokio::task::spawn_blocking(move || {
-                native_authenticate(&profile, Some(interaction))
+            let mut pending = tokio::task::spawn_blocking(move || {
+                native_authenticate(&profile, &home, Some(interaction))
             })
             .await
             .map_err(|err| CoreError::msg(format!("authentication worker join: {err}")))??;
             let network = pending.network.clone();
             let options = pending.options.clone();
+            let downloaded_server_profile = pending.downloaded_server_profile.take();
             Ok(PreparedConnect {
                 network,
                 options,
+                downloaded_server_profile,
                 pending: Some(pending),
             })
         }
@@ -787,13 +889,63 @@ impl SessionEngine {
                 split_dns: Vec::new(),
             };
             let options = VpnOptions::from_network(&network, profile);
-            Ok(PreparedConnect { network, options })
+            Ok(PreparedConnect {
+                network,
+                options,
+                downloaded_server_profile: None,
+            })
+        }
+    }
+
+    pub(super) fn apply_downloaded_server_profile_locked(
+        &self,
+        inner: &mut Inner,
+        source_server: &str,
+        xml: &[u8],
+    ) {
+        let home = inner.home.clone();
+        let active_id = inner.snapshot.active_connection_id.clone();
+        match crate::server_profile::apply_downloaded_server_profile(
+            &home,
+            source_server,
+            xml,
+            &mut inner.snapshot.connections,
+            active_id.as_deref(),
+        ) {
+            Ok(report) => {
+                if report.changed() {
+                    if let Some(store) = &inner.store {
+                        if let Err(err) = store.save(&inner.snapshot.connections) {
+                            self.push_diag_locked(
+                                inner,
+                                "warn",
+                                format!("failed to persist server-pushed profiles: {err}"),
+                            );
+                        }
+                    }
+                    self.bump_revisions(|rev| {
+                        rev.profiles = rev.profiles.saturating_add(1);
+                        rev.config = rev.config.saturating_add(1);
+                    });
+                }
+                self.push_diag_locked(
+                    inner,
+                    "info",
+                    format!(
+                        "server XML profile processed (added={}, updated={}, skipped={})",
+                        report.added, report.updated, report.skipped
+                    ),
+                );
+            }
+            Err(err) => {
+                self.push_diag_locked(inner, "warn", format!("ignored server XML profile: {err}"));
+            }
         }
     }
 
     pub(super) fn refresh_stats_locked(&self, inner: &mut Inner) {
         if let Some(started) = inner.connected_at {
-            if inner.snapshot.lifecycle.is_active() {
+            if inner.snapshot.lifecycle.is_tunnel_live() {
                 inner.snapshot.stats.connected_seconds = started.elapsed().as_secs();
             }
         }

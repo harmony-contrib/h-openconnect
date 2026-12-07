@@ -75,6 +75,12 @@ export declare function isPlatformVpnIntentCurrent(intentEpoch: string): boolean
 
 export declare function isPlatformVpnStopCurrent(intentEpoch: string, attemptId: string): boolean
 
+export declare function notifyPlatformNetworkChanged(attemptId: string): boolean
+
+export declare function notifyPlatformNetworkLost(attemptId: string, reason: string): boolean
+
+export declare function notifyPlatformVpnLost(attemptId: string): boolean
+
 export declare function pendingAuthChallenge(): string
 
 export declare function preparePlatformVpnHandoff(attemptId: string): string
@@ -151,6 +157,7 @@ export declare class UiCommandSession {
   subscribeState(requestJson: string): string
   observeState(criticalOnly: boolean): string
   tickSession(): string
+  onNetworkAvailable(): boolean
   close(): void
 }
 

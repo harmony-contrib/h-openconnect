@@ -292,7 +292,7 @@ impl SessionEngine {
         }
         self.persist_preferences_locked(&inner)?;
 
-        let session_live = inner.snapshot.lifecycle.is_active()
+        let session_live = inner.snapshot.lifecycle.is_tunnel_live()
             || inner.platform_vpn_running
             || inner.platform_vpn_starting;
         if session_live {

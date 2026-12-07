@@ -23,6 +23,8 @@ pub(crate) fn encode_connection_qr(profile: &ConnectionProfile) -> Result<String
     profile.validate()?;
     let mut transferable = profile.clone();
     transferable.id.clear();
+    transferable.managed_by_server = None;
+    transferable.managed_entry_key = None;
     serde_json::to_string(&ConnectionQrPayload {
         format: FORMAT.to_owned(),
         version: VERSION,
@@ -42,6 +44,8 @@ pub(crate) fn decode_connection_qr(scanned: &str) -> Result<ConnectionProfile, S
         return Err("unsupported H-OpenConnect connection QR version".to_owned());
     }
     payload.profile.id.clear();
+    payload.profile.managed_by_server = None;
+    payload.profile.managed_entry_key = None;
     payload.profile.validate()?;
     Ok(payload.profile)
 }

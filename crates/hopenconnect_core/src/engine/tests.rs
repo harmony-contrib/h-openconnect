@@ -1077,3 +1077,198 @@ async fn reset_from_failed_transitions_directly_to_disconnected_without_disconne
     assert_eq!(snap.lifecycle, ConnectionLifecycle::Disconnected);
     assert!(snap.last_error.is_none());
 }
+
+#[test]
+fn server_pushed_xml_silently_persists_profiles_and_ignores_invalid_xml() {
+    let dir = tempdir().unwrap();
+    let engine = SessionEngine::new();
+    engine.configure_home(dir.path()).unwrap();
+
+    let mut manual = ConnectionProfile::new_draft();
+    manual.id = "manual-1".to_owned();
+    manual.name = "Manual HQ".to_owned();
+    manual.server = "vpn-hq.example.com".to_owned();
+    engine.upsert_profile(manual).unwrap();
+
+    let rev_before = engine.runtime_revisions();
+    let xml = br#"<AnyConnectProfile xmlns="http://schemas.xmlsoap.org/encoding/">
+      <ServerList>
+        <HostEntry>
+          <HostName>HQ Gateway</HostName>
+          <HostAddress>vpn-hq.example.com</HostAddress>
+        </HostEntry>
+        <HostEntry>
+          <HostName>APAC Gateway</HostName>
+          <HostAddress>vpn-apac.example.com:8443</HostAddress>
+          <UserGroup>Remote</UserGroup>
+        </HostEntry>
+      </ServerList>
+    </AnyConnectProfile>"#;
+
+    {
+        let mut inner = engine.lock().unwrap();
+        engine.apply_downloaded_server_profile_locked(
+            &mut inner,
+            "https://vpn-hq.example.com",
+            xml,
+        );
+    }
+
+    let rev_after = engine.runtime_revisions();
+    assert!(rev_after.profiles > rev_before.profiles);
+    assert!(rev_after.config > rev_before.config);
+
+    let snap = engine.snapshot().unwrap();
+    assert_eq!(snap.connections.len(), 2);
+    assert_eq!(snap.connections[0].name, "Manual HQ");
+    assert_eq!(snap.connections[1].name, "APAC Gateway");
+    assert_eq!(snap.connections[1].server, "vpn-apac.example.com:8443");
+    assert_eq!(snap.connections[1].group, "Remote");
+
+    // Verify persisted to disk for fresh engine reload.
+    let reloaded = SessionEngine::new();
+    reloaded.configure_home(dir.path()).unwrap();
+    assert_eq!(reloaded.snapshot().unwrap().connections.len(), 2);
+
+    // Malformed XML must be ignored without corrupting existing profiles.
+    {
+        let mut inner = engine.lock().unwrap();
+        engine.apply_downloaded_server_profile_locked(
+            &mut inner,
+            "https://vpn-hq.example.com",
+            b"<not valid xml",
+        );
+    }
+    assert_eq!(engine.snapshot().unwrap().connections.len(), 2);
+}
+
+#[test]
+fn network_change_and_loss_propagate_reconnecting_and_clean_disconnect_to_ui() {
+    let dir = tempdir().unwrap();
+    let engine = SessionEngine::new();
+    engine.configure_home(dir.path()).unwrap();
+    let attempt_id = begin_platform_vpn_start(&engine);
+    engine.lock().unwrap().platform_extension_attached = true;
+    engine.set_platform_vpn_running(true).unwrap();
+
+    // 1. Network switch -> Reconnecting (TUN stays live).
+    assert!(engine.notify_platform_network_changed(&attempt_id).unwrap());
+    let snap = engine.snapshot().unwrap();
+    assert_eq!(snap.lifecycle, ConnectionLifecycle::Reconnecting);
+    assert_eq!(snap.disconnect_reason, DisconnectReason::None);
+    assert_eq!(engine.extension_tick(&attempt_id).unwrap(), "reconnecting");
+
+    // UI mirrors Reconnecting from Extension ashmem frame, then returns to Connected.
+    let ui = SessionEngine::new();
+    ui.configure_home(dir.path()).unwrap();
+    {
+        let mut inner = ui.lock().unwrap();
+        inner.platform_start_attempt_id = attempt_id.clone();
+        inner.platform_start_outcome = PlatformStartOutcome::Connected;
+        inner.platform_vpn_running = true;
+        ui.set_lifecycle_locked(&mut inner, ConnectionLifecycle::Connected, None);
+        ui.apply_platform_envelope_locked(
+            &mut inner,
+            true,
+            None,
+            crate::platform_ipc::PlatformEnvelope {
+                state: Some(PlatformVpnState {
+                    start_attempt_id: attempt_id.clone(),
+                    start_outcome: PlatformStartOutcome::Connected,
+                    extension_attached: true,
+                    running: true,
+                    lifecycle: ConnectionLifecycle::Reconnecting,
+                    updated_at: 100,
+                    ..PlatformVpnState::default()
+                }),
+                ..crate::platform_ipc::PlatformEnvelope::default()
+            },
+        );
+        assert_eq!(inner.snapshot.lifecycle, ConnectionLifecycle::Reconnecting);
+        ui.apply_platform_envelope_locked(
+            &mut inner,
+            true,
+            None,
+            crate::platform_ipc::PlatformEnvelope {
+                state: Some(PlatformVpnState {
+                    start_attempt_id: attempt_id.clone(),
+                    start_outcome: PlatformStartOutcome::Connected,
+                    extension_attached: true,
+                    running: true,
+                    lifecycle: ConnectionLifecycle::Connected,
+                    updated_at: 200,
+                    ..PlatformVpnState::default()
+                }),
+                ..crate::platform_ipc::PlatformEnvelope::default()
+            },
+        );
+        assert_eq!(inner.snapshot.lifecycle, ConnectionLifecycle::Connected);
+    }
+
+    // 2. Native reconnected callback restores Connected on Extension.
+    let generation = engine.lock().unwrap().generation;
+    engine
+        .on_native_reconnected(generation, &attempt_id)
+        .unwrap();
+    assert_eq!(
+        engine.snapshot().unwrap().lifecycle,
+        ConnectionLifecycle::Connected
+    );
+
+    // 3. Complete physical network loss -> clean Disconnected with NetworkLost.
+    assert!(engine
+        .notify_platform_network_lost(&attempt_id, "all uplinks lost".to_owned())
+        .unwrap());
+    let lost_snap = engine.snapshot().unwrap();
+    assert_eq!(lost_snap.lifecycle, ConnectionLifecycle::Disconnected);
+    assert_eq!(lost_snap.disconnect_reason, DisconnectReason::NetworkLost);
+    assert!(lost_snap.last_error.is_none());
+    assert_eq!(engine.extension_tick(&attempt_id).unwrap(), "disconnected");
+
+    // UI mirrors clean Disconnected + NetworkLost without error.
+    {
+        let mut inner = ui.lock().unwrap();
+        ui.apply_platform_envelope_locked(
+            &mut inner,
+            true,
+            None,
+            crate::platform_ipc::PlatformEnvelope {
+                state: Some(PlatformVpnState {
+                    start_attempt_id: attempt_id.clone(),
+                    start_outcome: PlatformStartOutcome::Cancelled,
+                    extension_attached: false,
+                    cleanup_complete: true,
+                    running: false,
+                    lifecycle: ConnectionLifecycle::Disconnected,
+                    disconnect_reason: DisconnectReason::NetworkLost,
+                    updated_at: 300,
+                    ..PlatformVpnState::default()
+                }),
+                ..crate::platform_ipc::PlatformEnvelope::default()
+            },
+        );
+        assert_eq!(inner.snapshot.lifecycle, ConnectionLifecycle::Disconnected);
+        assert_eq!(
+            inner.snapshot.disconnect_reason,
+            DisconnectReason::NetworkLost
+        );
+        assert!(inner.snapshot.last_error.is_none());
+        assert!(inner.platform_vpn_cleanup_complete);
+    }
+}
+
+#[test]
+fn vpn_revocation_marks_disconnected_with_vpn_revoked_reason() {
+    let dir = tempdir().unwrap();
+    let engine = SessionEngine::new();
+    engine.configure_home(dir.path()).unwrap();
+    let attempt_id = begin_platform_vpn_start(&engine);
+    engine.lock().unwrap().platform_extension_attached = true;
+    engine.set_platform_vpn_running(true).unwrap();
+
+    assert!(engine.notify_platform_vpn_lost(&attempt_id).unwrap());
+    let snap = engine.snapshot().unwrap();
+    assert_eq!(snap.lifecycle, ConnectionLifecycle::Disconnected);
+    assert_eq!(snap.disconnect_reason, DisconnectReason::VpnRevoked);
+    assert!(snap.last_error.is_none());
+}

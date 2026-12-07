@@ -3,8 +3,9 @@
 use crate::sanitize::{sanitize_auth_challenge, sanitize_diagnostic_entry, sanitize_optional};
 use crate::{AppError, PreferencesSnapshot};
 use hopenconnect_core::{
-    AuthChallenge, ConnectionLifecycle, ConnectionProfile, DiagnosticEntry, LogRecordingStatus,
-    NetworkSnapshot, RuntimeRevisions, SessionEngine, SessionStats, TrafficSample,
+    AuthChallenge, ConnectionLifecycle, ConnectionProfile, DiagnosticEntry, DisconnectReason,
+    LogRecordingStatus, NetworkSnapshot, RuntimeRevisions, SessionEngine, SessionStats,
+    TrafficSample,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -285,6 +286,7 @@ pub struct StatusDomainData {
     pub lifecycle: ConnectionLifecycle,
     pub vpn_session_id: String,
     pub last_error: Option<String>,
+    pub disconnect_reason: DisconnectReason,
     pub sdk_ready: bool,
     pub backend: String,
     pub pending_auth: Option<AuthChallenge>,
@@ -356,6 +358,7 @@ pub(crate) fn build_domain_projection(
                 lifecycle: snapshot.lifecycle,
                 vpn_session_id,
                 last_error: sanitize_optional(snapshot.last_error.as_deref()),
+                disconnect_reason: snapshot.disconnect_reason,
                 sdk_ready: snapshot.sdk_ready,
                 backend: snapshot.backend,
                 pending_auth: snapshot.pending_auth.as_ref().map(sanitize_auth_challenge),

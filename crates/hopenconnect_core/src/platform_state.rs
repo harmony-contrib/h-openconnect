@@ -4,7 +4,9 @@
 //! processes. Live state, authenticated session handoff, and one-shot platform
 //! requests all stay in the app-owned ashmem region and never touch disk.
 
-use crate::model::{ConnectionLifecycle, DiagnosticEntry, NetworkSnapshot, SessionStats};
+use crate::model::{
+    ConnectionLifecycle, DiagnosticEntry, DisconnectReason, NetworkSnapshot, SessionStats,
+};
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -92,6 +94,7 @@ pub struct PlatformVpnState {
     pub running: bool,
     pub lifecycle: ConnectionLifecycle,
     pub last_error: Option<String>,
+    pub disconnect_reason: DisconnectReason,
     pub assigned_ip: String,
     pub gateway: String,
     pub mtu: u32,
