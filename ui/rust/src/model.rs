@@ -663,7 +663,7 @@ pub struct AboutDomainData {
 }
 
 fn default_version() -> String {
-    "2.0.1".to_owned()
+    "2.1.0".to_owned()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

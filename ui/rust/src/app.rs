@@ -257,7 +257,7 @@ pub fn HOpenConnectRoot(_cx: Scope<NoEvent>) -> impl IntoElement {
                 .about()
                 .map(|a| a.app_version)
                 .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| "2.0.1".to_owned());
+                .unwrap_or_else(|| "2.1.0".to_owned());
             Some(desktop_navigation(
                 page,
                 version,

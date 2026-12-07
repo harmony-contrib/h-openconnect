@@ -757,7 +757,7 @@ checksum = "dfa686283ad6dd069f105e5ab091b04c62850d3e4cf5d67debad1933f55023df"
 
 [[package]]
 name = "hopenconnect-nsh"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "nsh-core",
  "nsh-engine",

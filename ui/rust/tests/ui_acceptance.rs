@@ -147,7 +147,7 @@ impl Default for MockHostState {
                 }
             }),
             about: json!({
-                "appVersion": "2.0.1",
+                "appVersion": "2.1.0",
                 "openconnectVersion": "9.12",
                 "backend": "openconnect",
                 "sdkReady": true

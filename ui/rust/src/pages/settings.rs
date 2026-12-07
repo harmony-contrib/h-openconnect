@@ -142,7 +142,7 @@ pub fn settings_page() -> AnyElement {
             let app_version = about
                 .map(|a| a.app_version)
                 .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| "2.0.1".to_owned());
+                .unwrap_or_else(|| "2.1.0".to_owned());
 
             let app_theme = app.clone();
             let mut r_theme = ListRowProps::new(app.t("主题", "Theme"));
@@ -234,7 +234,7 @@ pub fn about_page() -> AnyElement {
                 .as_ref()
                 .map(|a| a.app_version.clone())
                 .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| "2.0.1".to_owned());
+                .unwrap_or_else(|| "2.1.0".to_owned());
             let oc_version = about
                 .as_ref()
                 .and_then(|a| a.openconnect_version.clone())

@@ -1789,7 +1789,7 @@ checksum = "5286b48a73829e3541cd9f533359c01150f7879e2716796eda0631ad5fe7e668"
 
 [[package]]
 name = "hopenconnect-nsh"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "nsh-core",
  "serde",
