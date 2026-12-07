@@ -13,8 +13,9 @@ dependencies = [
 
 [[package]]
 name = "anyconnect"
-version = "0.1.1"
-source = "git+https://github.com/networks-rs/anyconnect-rs.git?rev=e8681087e28d165479ecb17610ac3bb0cd6ba1ef#e8681087e28d165479ecb17610ac3bb0cd6ba1ef"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "737ed07eed5549d25777c2a05aa57b730efac3da6edb7c93d248f0b7540000ac"
 dependencies = [
  "anyconnect-sys",
  "hickory-resolver",
@@ -24,8 +25,9 @@ dependencies = [
 
 [[package]]
 name = "anyconnect-sys"
-version = "0.1.1"
-source = "git+https://github.com/networks-rs/anyconnect-rs.git?rev=e8681087e28d165479ecb17610ac3bb0cd6ba1ef#e8681087e28d165479ecb17610ac3bb0cd6ba1ef"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b2925131fb0cda2f09fb8d7ddaf46c6085cdf397ff1c3e9b717f26e6b97b41c"
 dependencies = [
  "bindgen",
  "cc",

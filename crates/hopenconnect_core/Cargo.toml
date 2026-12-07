@@ -31,7 +31,7 @@ libc = "0.2"
 ohos-ashmem-binding.workspace = true
 roxmltree = "0.20"
 
-anyconnect = { git = "https://github.com/networks-rs/anyconnect-rs.git", rev = "e8681087e28d165479ecb17610ac3bb0cd6ba1ef", optional = true, default-features = true }
+anyconnect = { version = "0.1.2", optional = true, default-features = true }
 
 [dev-dependencies]
 tempfile = "3"
