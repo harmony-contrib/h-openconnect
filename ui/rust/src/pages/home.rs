@@ -271,24 +271,24 @@ pub fn home_page() -> AnyElement {
                                     .items_center()
                                     .gap(px(spacing::SM))
                                     .flex_wrap()
-                                    .child(
-                                        text(
-                                            active_profile
-                                                .as_ref()
-                                                .map(|p| p.name.clone())
-                                                .unwrap_or_else(|| {
-                                                    app.t("未选择配置", "No connection selected")
-                                                }),
-                                        )
-                                        .test_id("home-profile-title")
-                                        .flex_shrink(1.0)
-                                        .min_w(px(0.0))
-                                        .number_of_lines(1u32)
-                                        .text_size(px(font_lg()))
-                                        .line_height(px(24.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(Palette::TEXT),
-                                    )
+                                    .child({
+                                        let profile_title = active_profile
+                                            .as_ref()
+                                            .map(|p| p.name.clone())
+                                            .unwrap_or_else(|| {
+                                                app.t("未选择配置", "No connection selected")
+                                            });
+                                        text(profile_title.clone())
+                                            .test_id("home-profile-title")
+                                            .accessibility_description(profile_title)
+                                            .flex_shrink(1.0)
+                                            .min_w(px(0.0))
+                                            .number_of_lines(1u32)
+                                            .text_size(px(font_lg()))
+                                            .line_height(px(24.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(Palette::TEXT)
+                                    })
                                     .child(badge(
                                         Some("home-lifecycle-badge"),
                                         badge_tone,

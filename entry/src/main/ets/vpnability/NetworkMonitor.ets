@@ -252,7 +252,19 @@ function snapshotObservedNetworks(): ObservedNetwork[] {
 function readDefaultPhysicalNetId(): number {
   try {
     const handle = connection.getDefaultNetSync();
-    return handle && handle.netId > 0 ? handle.netId : 0;
+    if (!handle || handle.netId <= 0) {
+      return 0;
+    }
+    const caps = connection.getNetCapabilitiesSync(handle);
+    const bearers = caps.bearerTypes ?? [];
+    const netCaps = caps.networkCap ?? [];
+    if (
+      bearers.includes(connection.NetBearType.BEARER_VPN) ||
+      !netCaps.includes(connection.NetCap.NET_CAPABILITY_INTERNET)
+    ) {
+      return 0;
+    }
+    return handle.netId;
   } catch (_err) {
     return 0;
   }

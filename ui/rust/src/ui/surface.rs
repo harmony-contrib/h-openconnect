@@ -251,13 +251,14 @@ pub fn list_row(props: ListRowProps) -> AnyElement {
 
     let mut title_line = view()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .gap(px(6.0))
         .min_w(px(0.0))
         .child(
             text(props.title.clone())
                 .flex_shrink(1.0)
-                .min_w(px(0.0))
+                .min_w(px(72.0))
                 .number_of_lines(1u32)
                 .text_color(Palette::TEXT)
                 .text_size(px(font_sm()))
@@ -282,7 +283,7 @@ pub fn list_row(props: ListRowProps) -> AnyElement {
         mid = mid.child(
             text(sub)
                 .min_w(px(0.0))
-                .number_of_lines(2u32)
+                .number_of_lines(1u32)
                 .text_color(Palette::MUTED)
                 .text_size(px(font_note()))
                 .line_height(px(18.0)),
@@ -342,8 +343,7 @@ pub fn badge(test_id: Option<&str>, tone: StatusTone, label_text: impl Into<Stri
     let label_str: String = label_text.into();
     let mut v = view()
         .self_start()
-        .flex_shrink(1.0)
-        .min_w(px(0.0))
+        .flex_shrink_0()
         .min_h(px(24.0))
         .rounded(px(12.0))
         .border_curve(BorderCurve::Continuous)
@@ -353,9 +353,10 @@ pub fn badge(test_id: Option<&str>, tone: StatusTone, label_text: impl Into<Stri
         .justify_center()
         .accessible(true)
         .label(label_str.clone())
+        .accessibility_description(label_str.clone())
         .child(
             text(label_str)
-                .min_w(px(0.0))
+                .number_of_lines(1u32)
                 .text_size(px(font_xs()))
                 .line_height(px(16.0))
                 .font_weight(FontWeight::MEDIUM)
@@ -376,7 +377,9 @@ pub fn alert(
     dismiss: Option<(String, String, bool, Box<dyn Fn()>)>,
 ) -> AnyElement {
     let mut col = view().flex_1().min_w(px(0.0)).flex_col().gap(px(2.0));
+    let mut alert_desc = String::new();
     if let Some(t) = title {
+        alert_desc = t.clone();
         col = col.child(
             text(t)
                 .text_size(px(font_note()))
@@ -384,6 +387,9 @@ pub fn alert(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(tone.text_color()),
         );
+    }
+    if alert_desc.is_empty() {
+        alert_desc = body.clone();
     }
     col = col.child(
         text(body)
@@ -402,6 +408,7 @@ pub fn alert(
         .rounded(px(radius::LG))
         .border_curve(BorderCurve::Continuous)
         .bg(tone.background())
+        .accessibility_description(alert_desc)
         .child(
             view()
                 .mt(px(1.0))

@@ -22,6 +22,8 @@ export declare function cancelAuthChallenge(): void
 /** Wake the in-process waiter parked in `wait_for_platform_change_event`. */
 export declare function cancelPlatformChangeWait(): void
 
+export declare function cancelPlatformVpnHandoff(attemptId: string): void
+
 export declare function cancelPlatformVpnStart(attemptId: string): boolean
 
 export declare function cancelUiRevisionWait(): void
@@ -116,7 +118,7 @@ export declare function requestPlatformVpnStop(attemptId: string): boolean
 
 export declare function securePrivateFile(path: string): void
 
-export declare function sendPlatformVpnHandoff(ashmemFd: number, notificationFd: number, attemptId: string, optionsJson: string): Promise<void>
+export declare function sendPlatformVpnHandoff(ashmemFd: number, notificationFd: number, attemptId: string, optionsJson: string): Promise<boolean>
 
 export declare function setPlatformVpnFailed(attemptId: string, error: string): boolean
 

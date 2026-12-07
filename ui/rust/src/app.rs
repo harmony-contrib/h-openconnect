@@ -228,7 +228,7 @@ pub fn HOpenConnectRoot(_cx: Scope<NoEvent>) -> impl IntoElement {
         .flex_1()
         .flex_row()
         .bg(Palette::BACKGROUND)
-        .pt(move || px(if is_desktop() { 0.0 } else { safe_area().top.0 }))
+        .pt(move || px(safe_area().top.0))
         .pl(move || px(safe_area().left.0))
         .pr(move || px(safe_area().right.0))
         .pb(move || {

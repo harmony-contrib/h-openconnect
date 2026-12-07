@@ -45,8 +45,22 @@ fn standard_start_bootstraps_without_descriptors_then_hands_off_the_session() {
     assert!(VPN_LAUNCHER.contains("preparePlatformVpnHandoff(attemptId)"));
     assert!(VPN_LAUNCHER.contains("buildVpnBootstrapWant(attemptId, handoffToken)"));
     assert!(VPN_LAUNCHER.contains("sendPlatformVpnHandoff("));
+    assert!(NAPI_TYPES.contains("cancelPlatformVpnHandoff(attemptId: string): void"));
+    let launcher_fn = &VPN_LAUNCHER[VPN_LAUNCHER
+        .find("export async function startVpnExtensionWithHandoff")
+        .expect("launcher function")..];
+    let send_pos = launcher_fn
+        .find("sendPlatformVpnHandoff(")
+        .expect("handoff sender");
+    let start_pos = launcher_fn
+        .find("startVpnExtensionAbility(")
+        .expect("system VPN bootstrap");
+    assert!(
+        send_pos < start_pos && !launcher_fn.contains("await vpnExtension.startVpnExtensionAbility"),
+        "FD handoff sender must run concurrently with startVpnExtensionAbility so API 24+ first-time dialogs cannot deadlock"
+    );
     assert_eq!(
-        VPN_LAUNCHER.matches("startVpnExtensionAbility(").count(),
+        launcher_fn.matches("startVpnExtensionAbility(").count(),
         1,
         "one user action must issue exactly one descriptor-free system VPN start"
     );
