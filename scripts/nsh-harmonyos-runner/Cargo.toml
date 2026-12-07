@@ -1,6 +1,6 @@
-# Standalone cdylib runner linking the published `nsh-platform-harmonyos` crate
-# for H-OpenConnect's HarmonyOS embedding. Kept outside the root Cargo workspace
-# so the core Rust crates stay decoupled from NSH's edition/MSRV.
+# Standalone cdylib runner linking `nsh-platform-harmonyos` 0.8.0 (pure Rust,
+# default-features = false -> no QuickJS/JS/shader/updater/nsh-base bloat) with
+# H-OpenConnect's pure-Rust UI (`ui/rust/`).
 [package]
 name = "nsh-harmonyos-runner"
 version = "0.0.0"
@@ -13,21 +13,18 @@ path = "lib.rs"
 crate-type = ["cdylib"]
 
 [dependencies]
-# H-OpenConnect uses core `nsh`, `nsh/base` controls, `nsh/desktop`, and `nsh/mobile`
-# only (no optional editor, rich-editor, plot, term, highlight, math, emoji-picker,
-# zlib, crypto, or websocket modules).
-backend = { package = "nsh-platform-harmonyos", version = "0.7.0" }
+backend = { package = "nsh-platform-harmonyos", version = "0.8.0", default-features = false }
+hopenconnect-nsh = { path = "../../ui/rust" }
 
 [build-dependencies]
 napi-build-ohos = "1.2"
 
 [profile.release]
+opt-level = "z"
 lto = "fat"
 codegen-units = 1
 strip = true
 
-[profile.dev.package.quickjs-jit-sys]
-opt-level = 3
 [profile.dev.package.taffy]
 opt-level = 3
 

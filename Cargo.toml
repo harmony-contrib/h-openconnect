@@ -31,3 +31,9 @@ unimplemented = "warn"
 
 [workspace.lints.rust]
 unused_must_use = "warn"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = true

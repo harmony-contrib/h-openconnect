@@ -3,7 +3,7 @@
 //! OpenConnect invokes `platform_browser::open(uri)` on a blocking worker
 //! thread during interactive SSO-v2 authentication. This module registers an
 //! ArkTS callback via N-API `ThreadsafeFunction` so the UI host can open
-//! upstream `@nsh/harmonyos` `NativeAuthSession` immediately and synchronously
+//! `WebAuthSession` immediately and synchronously
 //! report whether the session was accepted.
 
 use napi_ohos::{

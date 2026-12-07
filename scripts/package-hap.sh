@@ -78,7 +78,7 @@ fi
 
 cd "$ROOT_DIR"
 
-# 1. Build NSH HarmonyOS runtime, stage @nsh/harmonyos ArkTS, and bundle ui/nsh/.
+# 1. Build pure-Rust NSH HarmonyOS runtime (ui/rust + nsh-platform-harmonyos) and stage @nsh/harmonyos ArkTS.
 NATIVE_PROFILE="$NATIVE_PROFILE" "$ROOT_DIR/scripts/build-nsh-ohos.sh"
 
 # 2. Build H-OpenConnect N-API native library (hopenconnect_ui -> hopenconnect_app + hopenconnect_core).
