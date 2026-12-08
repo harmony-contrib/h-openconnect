@@ -2,7 +2,7 @@ import { ConfigurationConstant, common } from "@kit.AbilityKit";
 import { UIContext } from "@kit.ArkUI";
 import { deviceInfo } from "@kit.BasicServicesKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
-import { NativeAuthSession, NshHostReply, NshSurface, SystemReply } from "@nsh/harmonyos";
+import { NshHostReply, NshSurface } from "@nsh/harmonyos";
 import window from "@ohos.window";
 import hopenconnectUi, { UiCommandSession } from "libhopenconnect_ui.so";
 import { describeError } from "../common/Errors";
@@ -10,6 +10,8 @@ import { CertFileService } from "./CertFileService";
 import { ExportService } from "./ExportService";
 import { QrService } from "./QrService";
 import { VpnService } from "./VpnService";
+import { WebAuthReply, WebAuthSession } from "./WebAuthSession";
+import { PhysicalNetworkRestoreMonitor } from "../vpnability/NetworkMonitor";
 
 const LOG_DOMAIN: number = 0x0000;
 const LOG_TAG: string = "HOpenHost";
@@ -90,6 +92,7 @@ interface InitialStatusDomain {
   lifecycle: string;
   vpnSessionId: string;
   lastError: string | null;
+  disconnectReason?: string;
   sdkReady: boolean;
   backend: string;
   pendingAuth: Object | null;
@@ -164,6 +167,7 @@ interface ScanQrResult {
 interface TickOutcome {
   lifecycle: string;
   shouldReconnect: boolean;
+  awaitingNetworkRestore?: boolean;
   activeConnectionId?: string | null;
 }
 
@@ -185,10 +189,10 @@ interface SimpleOk {
 /**
  * First-class `nsh/host` service controller owned by `EntryAbility`.
  *
- * Bridges `ui/nsh` (`host.call` / `host.on` / `host.params`) to
+ * Bridges `ui/rust` (`host_call` / `on_host_event` / `core.init`) to
  * `hopenconnect_app` (`UiCommandSession`), HarmonyOS system capabilities
- * (`VpnService`, `CertFileService`, `ExportService`), and upstream
- * `@nsh/harmonyos` `NativeAuthSession` for web SSO authentication.
+ * (`VpnService`, `CertFileService`, `ExportService`), and
+ * `WebAuthSession` for web SSO authentication.
  */
 export class HOpenHostServices {
   readonly vpn: VpnService = new VpnService();
@@ -199,7 +203,7 @@ export class HOpenHostServices {
   private readonly session: UiCommandSession = new UiCommandSession();
   private surface?: NshSurface;
   private mainWindow?: window.Window;
-  private authSession?: NativeAuthSession;
+  private authSession?: WebAuthSession;
   private activeAuthKey: number = 0;
   private nextAuthKey: number = 1;
   private closingAuthProgrammatically: boolean = false;
@@ -209,6 +213,7 @@ export class HOpenHostServices {
   private requestedBarDark?: boolean;
   private barUpdates: Promise<void> = Promise.resolve();
   private connectedTimer: number = -1;
+  private networkRestoreMonitor?: PhysicalNetworkRestoreMonitor;
   private connectInFlight: boolean = false;
   private autoReconnectInFlight: boolean = false;
   private autoReconnectId: number = 900000;
@@ -238,7 +243,7 @@ export class HOpenHostServices {
     this.surface = surface;
     this.publishedPreferences = "";
 
-    this.authSession = new NativeAuthSession(uiContext);
+    this.authSession = new WebAuthSession(uiContext);
     this.syncAuthSessionColorMode();
 
     const browserBridge: ExternalBrowserBridge = {
@@ -255,18 +260,39 @@ export class HOpenHostServices {
       );
     }
 
+    let initialParams: LaunchParams | undefined;
     const prefs = this.readPreferencesSafe();
     if (prefs) {
       this.applyPreferences(prefs);
-      const params: LaunchParams = {
+      initialParams = {
         preferences: prefs,
         deviceType: deviceInfo.deviceType,
         canScanQr: this.qr.canScanQr(),
         canGenerateQr: this.qr.canGenerateQr(),
         initialDomains: this.readInitialDomainsSafe(prefs),
       };
-      surface.setParams(params);
+      surface.setParams(initialParams);
+      surface.send("core.init", initialParams);
     }
+
+    surface.handle(
+      "core.init",
+      (_data: string | number | boolean | object | null, reply: NshHostReply): void => {
+        const latestPrefs = this.readPreferencesSafe();
+        if (latestPrefs) {
+          const freshParams: LaunchParams = {
+            preferences: latestPrefs,
+            deviceType: deviceInfo.deviceType,
+            canScanQr: this.qr.canScanQr(),
+            canGenerateQr: this.qr.canGenerateQr(),
+            initialDomains: this.readInitialDomainsSafe(latestPrefs),
+          };
+          reply.resolve(freshParams);
+        } else {
+          reply.resolve(initialParams ?? null);
+        }
+      },
+    );
 
     surface.setOpenUrlHandler((url: string): boolean => {
       if (!/^https?:\/\//i.test(url)) {
@@ -347,6 +373,7 @@ export class HOpenHostServices {
   detachSurface(): void {
     ++this.surfaceGeneration;
     this.stopConnectedTimer();
+    this.stopNetworkRestoreMonitor();
     this.closeWebAuthSession();
     try {
       hopenconnectUi.clearExternalBrowserHandler();
@@ -415,10 +442,10 @@ export class HOpenHostServices {
     try {
       // OpenConnect SSO-v2 completes via its local loopback callback server
       // (`http://[::1]:29786/...`), so we pass a non-HTTP custom callbackScheme
-      // allowing all HTTP/HTTPS IdP & loopback redirects inside upstream's
-      // NativeAuthSession sheet. When OpenConnect finishes obtain_cookie,
+      // allowing all HTTP/HTTPS IdP & loopback redirects inside the
+      // WebAuthSession sheet. When OpenConnect finishes obtain_cookie,
       // `closeWebAuthSession()` dismisses the sheet automatically.
-      auth.open(key, trimmed, "hopenconnect", false, (reply: SystemReply): void => {
+      auth.open(key, trimmed, "hopenconnect", false, (reply: WebAuthReply): void => {
         if (this.activeAuthKey === key) {
           this.activeAuthKey = 0;
         }
@@ -441,7 +468,7 @@ export class HOpenHostServices {
       hilog.warn(
         LOG_DOMAIN,
         LOG_TAG,
-        "NativeAuthSession.open failed %{public}s",
+        "WebAuthSession.open failed %{public}s",
         describeError(err),
       );
       return false;
@@ -496,6 +523,14 @@ export class HOpenHostServices {
       const responseJson = await this.session.dispatch(JSON.stringify(request));
       const result = JSON.parse(responseJson) as UiResult;
 
+      if (
+        request.command === "vpn.connect" ||
+        request.command === "vpn.cancelConnect" ||
+        request.command === "vpn.disconnect" ||
+        request.command === "vpn.resetState"
+      ) {
+        this.stopNetworkRestoreMonitor();
+      }
       if (
         request.command === "vpn.cancelConnect" ||
         request.command === "vpn.disconnect" ||
@@ -773,6 +808,7 @@ export class HOpenHostServices {
         lifecycle === "connecting" ||
         lifecycle === "authenticating" ||
         lifecycle === "establishing" ||
+        lifecycle === "reconnecting" ||
         lifecycle === "disconnecting";
       const activeConnectionId = snap.activeConnectionId ?? null;
       const sdkReady = Boolean(snap.sdkReady);
@@ -907,7 +943,7 @@ export class HOpenHostServices {
     }
     try {
       const outcome = JSON.parse(this.session.tickSession()) as TickOutcome;
-      if (outcome.lifecycle === "connected") {
+      if (outcome.lifecycle === "connected" || outcome.lifecycle === "reconnecting") {
         this.startConnectedTimer();
         this.closeWebAuthSession();
       } else {
@@ -919,6 +955,11 @@ export class HOpenHostServices {
         ) {
           this.closeWebAuthSession();
         }
+      }
+      if (outcome.awaitingNetworkRestore) {
+        this.ensureNetworkRestoreMonitor();
+      } else {
+        this.stopNetworkRestoreMonitor();
       }
       if (outcome.shouldReconnect && !this.autoReconnectInFlight) {
         this.triggerAutoReconnect();
@@ -951,6 +992,42 @@ export class HOpenHostServices {
     if (this.connectedTimer >= 0) {
       clearInterval(this.connectedTimer);
       this.connectedTimer = -1;
+    }
+  }
+
+  private ensureNetworkRestoreMonitor(): void {
+    if (this.closed || this.networkRestoreMonitor) {
+      return;
+    }
+    const monitor = new PhysicalNetworkRestoreMonitor((): void => {
+      if (this.networkRestoreMonitor === monitor) {
+        this.networkRestoreMonitor = undefined;
+      }
+      if (this.closed || this.autoReconnectInFlight) {
+        return;
+      }
+      try {
+        if (this.session.onNetworkAvailable()) {
+          hilog.info(LOG_DOMAIN, LOG_TAG, "physical network restored; triggering auto-reconnect");
+          this.triggerAutoReconnect();
+        }
+      } catch (err) {
+        hilog.warn(
+          LOG_DOMAIN,
+          LOG_TAG,
+          "network restore reconnect check failed %{public}s",
+          describeError(err),
+        );
+      }
+    });
+    this.networkRestoreMonitor = monitor;
+    monitor.start();
+  }
+
+  private stopNetworkRestoreMonitor(): void {
+    if (this.networkRestoreMonitor) {
+      this.networkRestoreMonitor.stop();
+      this.networkRestoreMonitor = undefined;
     }
   }
 

@@ -1,6 +1,6 @@
 //! Thin N-API binding shell for H-OpenConnect.
 //!
-//! NSH (`@nsh/harmonyos` + `ui/nsh/`) owns all presentation. This cdylib binds
+//! NSH (`@nsh/harmonyos` + pure-Rust `ui/rust/`) owns all presentation. This cdylib binds
 //! `hopenconnect_app` for the UI host and `hopenconnect_core` for the HarmonyOS
 //! VPN Extension process.
 
@@ -100,6 +100,11 @@ impl UiCommandSession {
     pub fn tick_session(&self) -> Result<String> {
         let outcome = self.application.tick_session().map_err(app_error)?;
         serde_json::to_string(&outcome).map_err(to_napi_error)
+    }
+
+    #[napi]
+    pub fn on_network_available(&self) -> Result<bool> {
+        self.application.on_network_available().map_err(app_error)
     }
 
     #[napi]
@@ -233,12 +238,17 @@ pub fn prepare_platform_vpn_handoff(attempt_id: String) -> Result<String> {
 }
 
 #[napi]
+pub fn cancel_platform_vpn_handoff(attempt_id: String) {
+    vpn_handoff::cancel(&attempt_id);
+}
+
+#[napi]
 pub async fn send_platform_vpn_handoff(
     ashmem_fd: i32,
     notification_fd: i32,
     attempt_id: String,
     options_json: String,
-) -> Result<()> {
+) -> Result<bool> {
     tokio::task::spawn_blocking(move || {
         vpn_handoff::send(ashmem_fd, notification_fd, attempt_id, options_json)
     })
@@ -321,6 +331,7 @@ pub fn sync_platform_changes() -> Result<()> {
 
 #[napi]
 pub fn advance_platform_vpn_intent() -> Result<String> {
+    vpn_handoff::cancel("");
     shared_engine()
         .advance_platform_vpn_intent()
         .map(|epoch| epoch.to_string())
@@ -443,6 +454,7 @@ pub async fn await_platform_vpn_start(attempt_id: String) -> Result<String> {
 
 #[napi]
 pub fn fail_platform_vpn_start(attempt_id: String, error: String) -> Result<bool> {
+    vpn_handoff::cancel(&attempt_id);
     shared_engine()
         .fail_platform_vpn_start(&attempt_id, error)
         .map_err(to_napi_error)
@@ -450,6 +462,7 @@ pub fn fail_platform_vpn_start(attempt_id: String, error: String) -> Result<bool
 
 #[napi]
 pub fn fail_prepared_platform_vpn_start(intent_epoch: String, error: String) -> Result<bool> {
+    vpn_handoff::cancel("");
     shared_engine()
         .fail_prepared_platform_vpn_start(
             parse_positive_u64(&intent_epoch, "VPN intent epoch")?,
@@ -460,6 +473,7 @@ pub fn fail_prepared_platform_vpn_start(intent_epoch: String, error: String) -> 
 
 #[napi]
 pub fn fail_unattached_platform_vpn_start(attempt_id: String, error: String) -> Result<bool> {
+    vpn_handoff::cancel(&attempt_id);
     shared_engine()
         .fail_unattached_platform_vpn_start(&attempt_id, error)
         .map_err(to_napi_error)
@@ -467,6 +481,7 @@ pub fn fail_unattached_platform_vpn_start(attempt_id: String, error: String) -> 
 
 #[napi]
 pub fn cancel_platform_vpn_start(attempt_id: String) -> Result<bool> {
+    vpn_handoff::cancel(&attempt_id);
     shared_engine()
         .cancel_platform_vpn_start(&attempt_id)
         .map_err(to_napi_error)
@@ -530,6 +545,27 @@ pub fn set_platform_vpn_starting(attempt_id: String, starting: bool) -> Result<b
 pub fn set_platform_vpn_failed(attempt_id: String, error: String) -> Result<bool> {
     shared_engine()
         .set_platform_vpn_failed_for_attempt(&attempt_id, error)
+        .map_err(to_napi_error)
+}
+
+#[napi]
+pub fn notify_platform_network_changed(attempt_id: String) -> Result<bool> {
+    shared_engine()
+        .notify_platform_network_changed(&attempt_id)
+        .map_err(to_napi_error)
+}
+
+#[napi]
+pub fn notify_platform_network_lost(attempt_id: String, reason: String) -> Result<bool> {
+    shared_engine()
+        .notify_platform_network_lost(&attempt_id, reason)
+        .map_err(to_napi_error)
+}
+
+#[napi]
+pub fn notify_platform_vpn_lost(attempt_id: String) -> Result<bool> {
+    shared_engine()
+        .notify_platform_vpn_lost(&attempt_id)
         .map_err(to_napi_error)
 }
 

@@ -168,6 +168,89 @@ click() {
   hdc_cmd shell "uitest uiInput click $1 $2" >/dev/null
 }
 
+click_id() {
+  local target_id="$1"
+  local timeout="${2:-20}"
+  local deadline=$((SECONDS + timeout))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    if dump_layout; then
+      local coords
+      coords="$(python3 - "$LAYOUT_FILE" "$target_id" <<'PY'
+import json, re, sys
+with open(sys.argv[1]) as f:
+    data = json.load(f)
+def walk(n):
+    a = n.get("attributes", {})
+    if a.get("id") == sys.argv[2]:
+        m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", a.get("bounds", ""))
+        if m:
+            x1, y1, x2, y2 = map(int, m.groups())
+            return f"{(x1+x2)//2} {(y1+y2)//2}"
+    for c in n.get("children", []):
+        r = walk(c)
+        if r:
+            return r
+    return None
+r = walk(data)
+if r:
+    print(r)
+PY
+)"
+      if [ -n "$coords" ]; then
+        # shellcheck disable=SC2086
+        click $coords
+        return 0
+      fi
+    fi
+    sleep 1
+  done
+  echo "timed out waiting to click UI id: $target_id" >&2
+  return 1
+}
+
+click_text() {
+  local pattern="$1"
+  local timeout="${2:-20}"
+  local deadline=$((SECONDS + timeout))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    if dump_layout; then
+      local coords
+      coords="$(python3 - "$LAYOUT_FILE" "$pattern" <<'PY'
+import json, re, sys
+with open(sys.argv[1]) as f:
+    data = json.load(f)
+pat = re.compile(sys.argv[2])
+def walk(n):
+    a = n.get("attributes", {})
+    for k in ("text", "description", "originalText"):
+        v = a.get(k) or ""
+        if v and pat.search(v):
+            m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", a.get("bounds", ""))
+            if m:
+                x1, y1, x2, y2 = map(int, m.groups())
+                return f"{(x1+x2)//2} {(y1+y2)//2}"
+    for c in n.get("children", []):
+        r = walk(c)
+        if r:
+            return r
+    return None
+r = walk(data)
+if r:
+    print(r)
+PY
+)"
+      if [ -n "$coords" ]; then
+        # shellcheck disable=SC2086
+        click $coords
+        return 0
+      fi
+    fi
+    sleep 1
+  done
+  echo "timed out waiting to click UI text: $pattern" >&2
+  return 1
+}
+
 tun_exists() {
   hdc_cmd shell "ifconfig vpn-tun" 2>/dev/null | tr -d '\r' | \
     grep -Eq '^vpn-tun[[:space:]]'
@@ -670,9 +753,9 @@ fi
 
 if [ "$RUN_DEADLINE_TEST" = "1" ]; then
   echo "==> verify a pending API 24 authorization reaches the global deadline"
-  click 400 340
+  click_id home-connection-action
   wait_layout_text '是否允许使用 VPN|Allow.*VPN|VPN.*Allow' 30
-  click 306 316
+  click_text '^(取消|Cancel|Deny|拒绝)$' 15
   sleep 7
   dump_layout
   if grep -Eq '连接失败|Connection failed' "$LAYOUT_FILE"; then
@@ -713,7 +796,7 @@ if [ "$OCSERV_AUTH_MODE" = "saml" ] && [ "$SSO_BROWSER_DRIVER" = "device" ]; the
   ) &
   SSO_DRIVER_PID=$!
 fi
-click 400 340
+click_id home-connection-action
 if [ "$EXPECT_SSO_BROWSER_FAILURE" = "1" ]; then
   wait_layout_text '连接失败|Connection failed' 30
   if tun_exists; then
@@ -737,7 +820,7 @@ if [ "$EXPECT_SSO_BROWSER_FAILURE" = "1" ]; then
   exit 0
 fi
 wait_layout_text '是否允许使用 VPN|Allow.*VPN|VPN.*Allow' 30
-click 495 316
+click_text '^(允许|Allow|OK|确定)$' 15
 if [ "$OCSERV_AUTH_MODE" = "saml" ]; then
   # The external browser remains foregrounded after the loopback callback.
   # Bring the existing EntryAbility task forward without restarting it.
@@ -823,12 +906,12 @@ if [ "$RUN_ISSUE3_MATRIX" = "1" ]; then
   fi
 
   echo "==> reconnect full tunnel with LAN access enabled"
-  click 400 340
+  click_id home-connection-action
   wait_layout_text '未连接|Disconnected' 30
   wait_tun_absent 30
   write_profile true true auto "" true
   reload_profile
-  click 400 340
+  click_id home-connection-action
   wait_layout_text '已连接|Connected' "$VPN_START_TIMEOUT"
   start_headend_listener
   capture_guest_network_policy "$ARTIFACT_DIR/guest-network-policy-full-lan-on.txt"
@@ -848,12 +931,12 @@ if [ "$RUN_ISSUE3_MATRIX" = "1" ]; then
   fi
 
   echo "==> reconnect with an explicit split-tunnel include"
-  click 400 340
+  click_id home-connection-action
   wait_layout_text '未连接|Disconnected' 30
   wait_tun_absent 30
   write_profile false false onVpnDns "10.10.10.1/32" true
   reload_profile
-  click 400 340
+  click_id home-connection-action
   wait_layout_text '已连接|Connected' "$VPN_START_TIMEOUT"
   start_headend_listener
   capture_guest_network_policy "$ARTIFACT_DIR/guest-network-policy-split.txt"
@@ -873,12 +956,12 @@ if [ "$RUN_ISSUE3_MATRIX" = "1" ]; then
   fi
 
   echo "==> return to full tunnel with LAN access off for lifecycle fault injection"
-  click 400 340
+  click_id home-connection-action
   wait_layout_text '未连接|Disconnected' 30
   wait_tun_absent 30
   write_profile false true auto "" true
   reload_profile
-  click 400 340
+  click_id home-connection-action
   wait_layout_text '已连接|Connected' "$VPN_START_TIMEOUT"
   start_headend_listener
   capture_guest_network_policy "$ARTIFACT_DIR/guest-network-policy-full-lan-off-faults.txt"
@@ -929,7 +1012,7 @@ if [ "$RUN_ISSUE3_MATRIX" = "1" ]; then
 fi
 
 echo "==> disconnect and reconnect with a new platform start transaction"
-click 400 340
+click_id home-connection-action
 wait_layout_text '未连接|Disconnected' 30
 wait_tun_absent 30
 if [ "$OCSERV_AUTH_MODE" = "saml" ] && [ "$SSO_BROWSER_DRIVER" = "device" ]; then
@@ -953,7 +1036,7 @@ if [ "$OCSERV_AUTH_MODE" = "saml" ] && [ "$SSO_BROWSER_DRIVER" = "device" ]; the
   ) &
   SSO_DRIVER_PID=$!
 fi
-click 400 340
+click_id home-connection-action
 wait_layout_text '已连接|Connected' "$VPN_START_TIMEOUT"
 if [ -n "$SSO_DRIVER_PID" ]; then
   wait "$SSO_DRIVER_PID"
@@ -961,7 +1044,7 @@ if [ -n "$SSO_DRIVER_PID" ]; then
 fi
 
 capture_hilog "$ENTRY_HILOG_FILE" HOpenConnect
-attempt_count="$(sed -n 's/.*VPN start completed attempt \([^ ]*\).*/\1/p' "$ENTRY_HILOG_FILE" | \
+attempt_count="$(sed -nE 's/.*(VPN|tunnel) start completed attempt ([^ ]*).*/\2/p' "$ENTRY_HILOG_FILE" | \
   sort -u | wc -l | tr -d ' ')"
 minimum_attempts=2
 if [ "$RUN_ISSUE3_MATRIX" = "1" ]; then

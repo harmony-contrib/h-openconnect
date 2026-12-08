@@ -3,7 +3,8 @@ use crate::error::{CoreError, CoreResult};
 use crate::log_recording::{self, RecordedLogBuffer, RuntimeLogBuffer, MAX_IN_MEMORY_LOGS};
 use crate::model::{
     AuthChallenge, AuthChallengeReply, AuthGroupDiscovery, ConnectRequest, ConnectionLifecycle,
-    ConnectionProfile, DiagnosticEntry, NetworkSnapshot, SessionSnapshot, SessionStats, VpnOptions,
+    ConnectionProfile, DiagnosticEntry, DisconnectReason, NetworkSnapshot, SessionSnapshot,
+    SessionStats, VpnOptions,
 };
 use crate::platform_ipc::{PlatformIpc, PlatformIpcError};
 use crate::platform_owner::{
@@ -281,7 +282,7 @@ impl SessionEngine {
         let mut inner = self.lock()?;
         self.sync_platform_locked(&mut inner);
         self.refresh_stats_locked(&mut inner);
-        if !inner.snapshot.lifecycle.is_active() {
+        if !inner.snapshot.lifecycle.is_tunnel_live() {
             if !inner.traffic_history.is_empty() {
                 inner.traffic_history.clear();
                 inner.last_sampled_rx = 0;
@@ -290,6 +291,9 @@ impl SessionEngine {
                 self.bump_revisions(|rev| rev.statistics = rev.statistics.saturating_add(1));
             }
             return Ok(Vec::new());
+        }
+        if !inner.snapshot.lifecycle.is_active() {
+            return Ok(inner.traffic_history.iter().copied().collect());
         }
         let now = Instant::now();
         let rx = inner.snapshot.stats.bytes_received;
@@ -331,7 +335,7 @@ impl SessionEngine {
         lifecycle: ConnectionLifecycle,
         error: Option<String>,
     ) {
-        if !lifecycle.is_active() {
+        if !lifecycle.is_tunnel_live() {
             inner.traffic_history.clear();
             inner.last_sampled_rx = 0;
             inner.last_sampled_tx = 0;
@@ -389,6 +393,7 @@ impl Default for SessionEngine {
 struct PreparedConnect {
     network: NetworkSnapshot,
     options: VpnOptions,
+    downloaded_server_profile: Option<Vec<u8>>,
     #[cfg(feature = "native-anyconnect")]
     pending: Option<PendingNativeSession>,
 }
@@ -463,6 +468,7 @@ fn seed_snapshot() -> SessionSnapshot {
         stats: SessionStats::default(),
         network: NetworkSnapshot::default(),
         last_error: None,
+        disconnect_reason: DisconnectReason::None,
         diagnostics: Vec::new(),
         app_version: APP_VERSION.to_owned(),
         sdk_ready: cfg!(feature = "native-anyconnect"),

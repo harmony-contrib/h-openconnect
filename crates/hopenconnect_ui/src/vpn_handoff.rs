@@ -3,15 +3,31 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const HANDOFF_MAGIC: u32 = 0x484F_5646;
 const HANDOFF_HEADER_SIZE: usize = 12;
 const HANDOFF_MAX_PAYLOAD: usize = 1024 * 1024;
-const HANDOFF_WAIT: Duration = Duration::from_secs(10);
+// Match the 120s native platform VPN startup deadline with a small margin so
+// a first-time user who takes >10s reading the system VPN dialog still
+// completes the abstract-socket FD handoff immediately upon tapping Allow.
+const HANDOFF_WAIT: Duration = Duration::from_secs(125);
 const HANDOFF_SOCKET_PREFIX: &str = "hopenconnect-vpn-handoff-";
 
-static HANDOFF_LISTENER: OnceLock<Mutex<Option<OwnedFd>>> = OnceLock::new();
+struct PreparedHandoff {
+    attempt_id: String,
+    listener: OwnedFd,
+    cancel_read: OwnedFd,
+    cancel_write: OwnedFd,
+}
+
+#[derive(Default)]
+struct HandoffSlot {
+    prepared: Option<PreparedHandoff>,
+    active_cancel: Option<(String, OwnedFd)>,
+}
+
+static HANDOFF_SLOT: OnceLock<Mutex<HandoffSlot>> = OnceLock::new();
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,11 +61,53 @@ pub(crate) fn prepare(attempt_id: &str) -> io::Result<String> {
     }
     set_close_on_exec(listener.as_raw_fd())?;
     set_nonblocking(listener.as_raw_fd())?;
-    let mut slot = listener_slot()
+    let (cancel_read, cancel_write) = create_cancel_pipe()?;
+    let mut slot = handoff_slot()
         .lock()
-        .map_err(|_| io::Error::other("VPN handoff listener lock is poisoned"))?;
-    *slot = Some(listener);
+        .map_err(|_| io::Error::other("VPN handoff slot lock is poisoned"))?;
+    // Wake and discard any older in-flight or prepared handoff before installing the new one.
+    if let Some((_, old_cancel)) = slot.active_cancel.take() {
+        signal_cancel_pipe(old_cancel.as_raw_fd());
+    }
+    if let Some(old_prepared) = slot.prepared.take() {
+        signal_cancel_pipe(old_prepared.cancel_write.as_raw_fd());
+    }
+    slot.prepared = Some(PreparedHandoff {
+        attempt_id: attempt_id.to_owned(),
+        listener,
+        cancel_read,
+        cancel_write,
+    });
     Ok(token)
+}
+
+/// Wake and cancel any prepared or in-flight handoff listener.
+///
+/// When `attempt_id` is non-empty, only cancels a matching attempt; when empty,
+/// cancels whatever handoff is currently prepared or waiting.
+pub(crate) fn cancel(attempt_id: &str) {
+    let Ok(mut slot) = handoff_slot().lock() else {
+        return;
+    };
+    let matches = |id: &str| attempt_id.is_empty() || id == attempt_id;
+    if slot
+        .prepared
+        .as_ref()
+        .is_some_and(|item| matches(&item.attempt_id))
+    {
+        if let Some(prepared) = slot.prepared.take() {
+            signal_cancel_pipe(prepared.cancel_write.as_raw_fd());
+        }
+    }
+    if slot
+        .active_cancel
+        .as_ref()
+        .is_some_and(|(id, _)| matches(id))
+    {
+        if let Some((_, cancel_write)) = slot.active_cancel.take() {
+            signal_cancel_pipe(cancel_write.as_raw_fd());
+        }
+    }
 }
 
 pub(crate) fn send(
@@ -57,21 +115,48 @@ pub(crate) fn send(
     notification_fd: RawFd,
     attempt_id: String,
     options_json: String,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     if ashmem_fd < 0 || notification_fd < 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "VPN handoff descriptors are invalid",
         ));
     }
-    let listener = listener_slot()
-        .lock()
-        .map_err(|_| io::Error::other("VPN handoff listener lock is poisoned"))?
-        .take()
-        .ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotConnected, "VPN handoff is not prepared")
-        })?;
-    wait_readable(listener.as_raw_fd(), HANDOFF_WAIT)?;
+    let prepared = {
+        let mut slot = handoff_slot()
+            .lock()
+            .map_err(|_| io::Error::other("VPN handoff slot lock is poisoned"))?;
+        let Some(prepared) = slot.prepared.take() else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "VPN handoff is not prepared",
+            ));
+        };
+        if prepared.attempt_id != attempt_id {
+            slot.prepared = Some(prepared);
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "VPN handoff attempt id does not match prepared listener",
+            ));
+        }
+        slot.active_cancel = Some((attempt_id.clone(), prepared.cancel_write));
+        (prepared.listener, prepared.cancel_read)
+    };
+    let (listener, cancel_read) = prepared;
+    let wait_result = wait_readable(listener.as_raw_fd(), cancel_read.as_raw_fd(), HANDOFF_WAIT);
+    // Clear active cancel handle once wait completes (either peer connected, cancelled, or timed out).
+    if let Ok(mut slot) = handoff_slot().lock() {
+        if slot
+            .active_cancel
+            .as_ref()
+            .is_some_and(|(id, _)| id == &attempt_id)
+        {
+            slot.active_cancel = None;
+        }
+    }
+    if !wait_result? {
+        return Ok(false);
+    }
     let connection = loop {
         // SAFETY: listener is live and no peer address is requested.
         let fd = unsafe {
@@ -106,7 +191,8 @@ pub(crate) fn send(
         connection.as_raw_fd(),
         &[ashmem_fd, notification_fd],
         &payload,
-    )
+    )?;
+    Ok(true)
 }
 
 pub(crate) fn receive(token: &str) -> io::Result<ReceivedHandoff> {
@@ -137,8 +223,30 @@ pub(crate) fn receive(token: &str) -> io::Result<ReceivedHandoff> {
     })
 }
 
-fn listener_slot() -> &'static Mutex<Option<OwnedFd>> {
-    HANDOFF_LISTENER.get_or_init(|| Mutex::new(None))
+fn handoff_slot() -> &'static Mutex<HandoffSlot> {
+    HANDOFF_SLOT.get_or_init(|| Mutex::new(HandoffSlot::default()))
+}
+
+fn create_cancel_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+    let mut fds = [-1_i32; 2];
+    // SAFETY: `fds` points to 2 initialized i32 entries.
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: pipe succeeded and returned two freshly owned descriptors.
+    let read_fd = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+    let write_fd = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+    set_close_on_exec(read_fd.as_raw_fd())?;
+    set_close_on_exec(write_fd.as_raw_fd())?;
+    set_nonblocking(read_fd.as_raw_fd())?;
+    set_nonblocking(write_fd.as_raw_fd())?;
+    Ok((read_fd, write_fd))
+}
+
+fn signal_cancel_pipe(write_fd: RawFd) {
+    let byte = [1_u8];
+    // SAFETY: single-byte non-blocking write to wake poll().
+    let _ = unsafe { libc::write(write_fd, byte.as_ptr().cast(), byte.len()) };
 }
 
 fn random_token() -> io::Result<String> {
@@ -224,23 +332,51 @@ fn set_nonblocking(fd: RawFd) -> io::Result<()> {
     Ok(())
 }
 
-fn wait_readable(fd: RawFd, timeout: Duration) -> io::Result<()> {
-    let mut descriptor = libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    };
+fn wait_readable(fd: RawFd, cancel_fd: RawFd, timeout: Duration) -> io::Result<bool> {
+    let deadline = Instant::now() + timeout;
+    let mut descriptors = [
+        libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: cancel_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
     loop {
-        // SAFETY: descriptor points to one initialized pollfd value.
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "VPN Extension did not connect to the handoff socket",
+            ));
+        }
+        descriptors[0].revents = 0;
+        descriptors[1].revents = 0;
+        // SAFETY: descriptors points to two initialized pollfd values.
         let result = unsafe {
             libc::poll(
-                &mut descriptor,
-                1,
-                timeout.as_millis().min(i32::MAX as u128) as i32,
+                descriptors.as_mut_ptr(),
+                descriptors.len() as libc::nfds_t,
+                remaining.as_millis().min(i32::MAX as u128).max(1) as i32,
             )
         };
-        if result > 0 && descriptor.revents & libc::POLLIN != 0 {
-            return Ok(());
+        if result > 0 {
+            if descriptors[1].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
+                return Ok(false);
+            }
+            if descriptors[0].revents & libc::POLLIN != 0 {
+                return Ok(true);
+            }
+            if descriptors[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "VPN handoff listener closed unexpectedly",
+                ));
+            }
         }
         if result == 0 {
             return Err(io::Error::new(
@@ -251,7 +387,9 @@ fn wait_readable(fd: RawFd, timeout: Duration) -> io::Result<()> {
         if result < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
             continue;
         }
-        return Err(io::Error::last_os_error());
+        if result < 0 {
+            return Err(io::Error::last_os_error());
+        }
     }
 }
 
@@ -478,5 +616,25 @@ mod tests {
         assert!(HandoffAddress::new("").is_err());
         assert!(HandoffAddress::new("not-a-token").is_err());
         assert!(HandoffAddress::new("0123456789abcdef0123456789abcdef").is_ok());
+    }
+
+    #[test]
+    fn cancel_pipe_wakes_wait_readable_immediately() {
+        let (dummy_read, _dummy_write) = create_cancel_pipe().unwrap();
+        let (cancel_read, cancel_write) = create_cancel_pipe().unwrap();
+        let started = Instant::now();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            signal_cancel_pipe(cancel_write.as_raw_fd());
+        });
+        let ready = wait_readable(
+            dummy_read.as_raw_fd(),
+            cancel_read.as_raw_fd(),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        handle.join().unwrap();
+        assert!(!ready, "cancelled wait_readable should return Ok(false)");
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 }

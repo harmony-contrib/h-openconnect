@@ -24,7 +24,7 @@ struct Index {
     this.surface.setErrorHandler((message: string): void => {
       this.reportError(message, !this.contentMounted || !this.surface.isRunning);
     });
-    void this.loadBundle();
+    this.startApp();
   }
 
   private reportError(message: string, loadFailed: boolean): void {
@@ -46,7 +46,7 @@ struct Index {
     }
   }
 
-  private async loadBundle(): Promise<void> {
+  private startApp(): void {
     if (this.surface.isDisposed) {
       return;
     }
@@ -54,9 +54,9 @@ struct Index {
     this.loadFailed = false;
     this.contentMounted = false;
     try {
-      await this.surface.loadResource("hopenconnect.bundle.nshc");
+      this.surface.runApp();
       this.contentMounted = true;
-      hilog.info(0x0000, "HOpenNsh", "H-OpenConnect bytecode bundle loaded");
+      hilog.info(0x0000, "HOpenNsh", "H-OpenConnect native Rust UI started");
     } catch (error) {
       this.reportError(describeError(error), true);
     }
@@ -80,7 +80,7 @@ struct Index {
             .fontColor($r("sys.color.ohos_id_color_text_primary"))
           Button($r("app.string.surface_retry"))
             .onClick((): void => {
-              void this.loadBundle();
+              this.startApp();
             })
         }
         .padding(24)

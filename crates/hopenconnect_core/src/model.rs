@@ -10,6 +10,7 @@ pub enum ConnectionLifecycle {
     Authenticating,
     Establishing,
     Connected,
+    Reconnecting,
     Disconnecting,
     Failed,
 }
@@ -22,6 +23,7 @@ impl ConnectionLifecycle {
             Self::Authenticating => "authenticating",
             Self::Establishing => "establishing",
             Self::Connected => "connected",
+            Self::Reconnecting => "reconnecting",
             Self::Disconnecting => "disconnecting",
             Self::Failed => "failed",
         }
@@ -30,12 +32,22 @@ impl ConnectionLifecycle {
     pub fn is_busy(self) -> bool {
         matches!(
             self,
-            Self::Connecting | Self::Authenticating | Self::Establishing | Self::Disconnecting
+            Self::Connecting
+                | Self::Authenticating
+                | Self::Establishing
+                | Self::Reconnecting
+                | Self::Disconnecting
         )
     }
 
     pub fn is_active(self) -> bool {
         matches!(self, Self::Connected)
+    }
+
+    /// True while a platform TUN and native tunnel session are live, including
+    /// transient in-session reconnects after a network switch or brief drop.
+    pub fn is_tunnel_live(self) -> bool {
+        matches!(self, Self::Connected | Self::Reconnecting)
     }
 
     /// Whether one observed lifecycle edge should trigger profile-level
@@ -51,9 +63,21 @@ impl ConnectionLifecycle {
         !user_disconnect
             && !dry_run
             && connect_on_demand
-            && self.is_active()
+            && self.is_tunnel_live()
             && matches!(current, Self::Disconnected | Self::Failed)
     }
+}
+
+/// Structured cause of the most recent tunnel disconnect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum DisconnectReason {
+    #[default]
+    None,
+    User,
+    NetworkLost,
+    VpnRevoked,
+    Error,
 }
 
 /// Wire protocol for OpenConnect (ics-openconnect `vpn_protocol` values).
@@ -311,6 +335,12 @@ pub struct ConnectionProfile {
     pub blocked_applications: String,
     pub mtu: u32,
     pub favorite: bool,
+    /// Canonical source gateway that pushed this profile via AnyConnect XML.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_by_server: Option<String>,
+    /// Stable entry key within `managed_by_server` for idempotent silent updates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_entry_key: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -397,6 +427,8 @@ impl ConnectionProfile {
             blocked_applications: String::new(),
             mtu: 0,
             favorite: false,
+            managed_by_server: None,
+            managed_entry_key: None,
         }
     }
 
@@ -657,6 +689,8 @@ pub struct SessionSnapshot {
     pub stats: SessionStats,
     pub network: NetworkSnapshot,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub disconnect_reason: DisconnectReason,
     pub diagnostics: Vec<DiagnosticEntry>,
     pub app_version: String,
     pub sdk_ready: bool,

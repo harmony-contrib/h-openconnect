@@ -6,6 +6,10 @@ import {
   readPlatformStartAttemptId,
   parseOptions,
 } from "../main/ets/vpnability/VpnConfig";
+import {
+  ObservedNetwork,
+  PhysicalNetworkStateTracker,
+} from "../main/ets/vpnability/NetworkMonitor";
 import { Want } from "@kit.AbilityKit";
 
 export default function localUnitTest() {
@@ -147,6 +151,125 @@ export default function localUnitTest() {
       } as Want;
 
       expect(readPlatformSharedMemoryFds(want) === undefined).assertEqual(true);
+    });
+  });
+
+  describe("PhysicalNetworkStateTracker", () => {
+    it("schedulesLossWhenAllPhysicalUplinksDisappear", 0, () => {
+      const tracker = new PhysicalNetworkStateTracker();
+      const wifi: ObservedNetwork = {
+        netId: 101,
+        isVpn: false,
+        hasInternet: true,
+        linkSignature: "wlan0:192.168.1.10/24",
+      };
+      const vpn: ObservedNetwork = {
+        netId: 200,
+        isVpn: true,
+        hasInternet: true,
+        linkSignature: "",
+      };
+
+      const init = tracker.initialize([wifi, vpn], 101);
+      expect(init.scheduleNetworkLost).assertEqual(false);
+      expect(init.scheduleNetworkChanged).assertEqual(false);
+
+      // Only the VPN network remains -> physical network is completely lost.
+      const lost = tracker.reconcile([vpn], 0);
+      expect(lost.scheduleNetworkLost).assertEqual(true);
+      expect(lost.cancelNetworkChanged).assertEqual(true);
+      expect(tracker.isLostPending()).assertEqual(true);
+    });
+
+    it("cancelsLossDebounceAndEmitsSingleSwitchOnWifiToCellularHandoff", 0, () => {
+      const tracker = new PhysicalNetworkStateTracker();
+      const wifi: ObservedNetwork = {
+        netId: 101,
+        isVpn: false,
+        hasInternet: true,
+        linkSignature: "wlan0:192.168.1.10/24",
+      };
+      const cellular: ObservedNetwork = {
+        netId: 105,
+        isVpn: false,
+        hasInternet: true,
+        linkSignature: "rmnet0:10.20.30.40/32",
+      };
+      const vpn: ObservedNetwork = {
+        netId: 200,
+        isVpn: true,
+        hasInternet: true,
+        linkSignature: "",
+      };
+
+      tracker.initialize([wifi, vpn], 101);
+      const briefGap = tracker.reconcile([vpn], 0);
+      expect(briefGap.scheduleNetworkLost).assertEqual(true);
+
+      const handoff = tracker.reconcile([cellular, vpn], 105);
+      expect(handoff.cancelNetworkLost).assertEqual(true);
+      expect(handoff.scheduleNetworkChanged).assertEqual(true);
+      expect(tracker.isLostPending()).assertEqual(false);
+    });
+
+    it("detectsLinkAddressChangeAndIgnoresValidatedOnlyNoise", 0, () => {
+      const tracker = new PhysicalNetworkStateTracker();
+      const initialWifi: ObservedNetwork = {
+        netId: 101,
+        isVpn: false,
+        hasInternet: true,
+        linkSignature: "wlan0:192.168.1.10/24",
+      };
+      tracker.initialize([initialWifi], 101);
+
+      // Same netId + same linkSignature (e.g. NET_CAPABILITY_VALIDATED toggled) -> no-op.
+      const unchanged = tracker.reconcile([initialWifi], 101);
+      expect(unchanged.scheduleNetworkChanged).assertEqual(false);
+      expect(unchanged.scheduleNetworkLost).assertEqual(false);
+
+      // DHCP renewed a new address on the same interface -> network changed.
+      const renewedWifi: ObservedNetwork = {
+        netId: 101,
+        isVpn: false,
+        hasInternet: true,
+        linkSignature: "wlan0:192.168.1.42/24",
+      };
+      const renewed = tracker.reconcile([renewedWifi], 101);
+      expect(renewed.scheduleNetworkChanged).assertEqual(true);
+    });
+
+    it("detectsSystemVpnRevocationOnlyAfterVpnObserved", 0, () => {
+      const tracker = new PhysicalNetworkStateTracker();
+      const wifi: ObservedNetwork = {
+        netId: 101,
+        isVpn: false,
+        hasInternet: true,
+        linkSignature: "wlan0:192.168.1.10/24",
+      };
+      const vpn: ObservedNetwork = {
+        netId: 200,
+        isVpn: true,
+        hasInternet: true,
+        linkSignature: "",
+      };
+
+      // Before VPN net appears, absence of VPN does not trigger revocation.
+      const beforeVpn = tracker.initialize([wifi], 101);
+      expect(beforeVpn.scheduleVpnLost).assertEqual(false);
+
+      // VPN appears.
+      const vpnUp = tracker.reconcile([wifi, vpn], 101);
+      expect(vpnUp.scheduleVpnLost).assertEqual(false);
+
+      // VPN disappears -> schedules revocation check.
+      const vpnDown = tracker.reconcile([wifi], 101);
+      expect(vpnDown.scheduleVpnLost).assertEqual(true);
+      expect(tracker.isVpnLostPending()).assertEqual(true);
+
+      // If VPN immediately comes back, cancels revocation check.
+      const vpnRecovered = tracker.reconcile([wifi, vpn], 101);
+      expect(vpnRecovered.cancelVpnLost).assertEqual(true);
+      expect(tracker.isVpnLostPending()).assertEqual(false);
     });
   });
 }

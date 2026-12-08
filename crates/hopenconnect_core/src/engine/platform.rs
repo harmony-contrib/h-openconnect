@@ -1516,6 +1516,129 @@ impl SessionEngine {
         Ok(true)
     }
 
+    /// Platform network switched (e.g., Wi-Fi <-> cellular or link address
+    /// change) while a physical uplink remains available. Keep the TUN alive,
+    /// surface `Reconnecting`, and ask OpenConnect to refresh its socket/DNS.
+    pub fn notify_platform_network_changed(&self, attempt_id: &str) -> CoreResult<bool> {
+        let mut inner = self.lock()?;
+        self.sync_platform_locked(&mut inner);
+        if !platform_attempt_accepts_updates(&inner, attempt_id)
+            || inner.platform_stop_requested
+            || inner.platform_start_outcome != PlatformStartOutcome::Connected
+            || !inner.snapshot.lifecycle.is_tunnel_live()
+        {
+            return Ok(false);
+        }
+        inner.snapshot.disconnect_reason = DisconnectReason::None;
+        if inner.snapshot.lifecycle != ConnectionLifecycle::Reconnecting {
+            self.set_lifecycle_locked(&mut inner, ConnectionLifecycle::Reconnecting, None);
+        }
+        self.push_diag_locked(
+            &mut inner,
+            "info",
+            "physical network changed; refreshing tunnel connection",
+        );
+        #[cfg(feature = "native-anyconnect")]
+        if let Some(running) = inner.running_native.as_ref() {
+            running.request_network_reconnect();
+        }
+        self.persist_platform_locked(&mut inner)?;
+        Ok(true)
+    }
+
+    /// All physical uplinks are lost. Tear down the native session cleanly and
+    /// publish `Disconnected` with `DisconnectReason::NetworkLost` so the
+    /// Extension destroys the system TUN and removes the VPN indicator.
+    pub fn notify_platform_network_lost(
+        &self,
+        attempt_id: &str,
+        reason: String,
+    ) -> CoreResult<bool> {
+        let detail = if reason.trim().is_empty() {
+            "physical network lost".to_owned()
+        } else {
+            format!("physical network lost: {}", reason.trim())
+        };
+        self.terminate_platform_for_network_event(attempt_id, DisconnectReason::NetworkLost, detail)
+    }
+
+    /// System VPN interface disappeared (user revoked in system settings or
+    /// another VPN preempted the tunnel). Stop native loop and clean up.
+    pub fn notify_platform_vpn_lost(&self, attempt_id: &str) -> CoreResult<bool> {
+        self.terminate_platform_for_network_event(
+            attempt_id,
+            DisconnectReason::VpnRevoked,
+            "system tunnel interface was revoked or preempted".to_owned(),
+        )
+    }
+
+    fn terminate_platform_for_network_event(
+        &self,
+        attempt_id: &str,
+        disconnect_reason: DisconnectReason,
+        message: String,
+    ) -> CoreResult<bool> {
+        #[cfg(feature = "native-anyconnect")]
+        let stop_native = {
+            let mut inner = self.lock()?;
+            self.sync_platform_locked(&mut inner);
+            if !platform_attempt_accepts_updates(&inner, attempt_id)
+                || inner.platform_stop_requested
+            {
+                return Ok(false);
+            }
+            inner.generation = inner.generation.saturating_add(1);
+            let session = inner.running_native.take();
+            inner.pending_native = None;
+            inner.platform_vpn_running = false;
+            inner.platform_vpn_starting = false;
+            inner.platform_start_outcome = PlatformStartOutcome::Cancelled;
+            inner.platform_session_handoff = None;
+            inner.platform_browser_request = None;
+            inner.connected_at = None;
+            inner.snapshot.stats = SessionStats::default();
+            inner.snapshot.network = NetworkSnapshot::default();
+            inner.snapshot.disconnect_reason = disconnect_reason;
+            self.set_lifecycle_locked(&mut inner, ConnectionLifecycle::Disconnected, None);
+            self.push_diag_locked(&mut inner, "info", message);
+            self.persist_platform_locked(&mut inner)?;
+            session
+        };
+        #[cfg(not(feature = "native-anyconnect"))]
+        {
+            let mut inner = self.lock()?;
+            self.sync_platform_locked(&mut inner);
+            if !platform_attempt_accepts_updates(&inner, attempt_id)
+                || inner.platform_stop_requested
+            {
+                return Ok(false);
+            }
+            inner.generation = inner.generation.saturating_add(1);
+            inner.platform_vpn_running = false;
+            inner.platform_vpn_starting = false;
+            inner.platform_start_outcome = PlatformStartOutcome::Cancelled;
+            inner.platform_session_handoff = None;
+            inner.platform_browser_request = None;
+            inner.connected_at = None;
+            inner.snapshot.stats = SessionStats::default();
+            inner.snapshot.network = NetworkSnapshot::default();
+            inner.snapshot.disconnect_reason = disconnect_reason;
+            self.set_lifecycle_locked(&mut inner, ConnectionLifecycle::Disconnected, None);
+            self.push_diag_locked(&mut inner, "info", message);
+            self.persist_platform_locked(&mut inner)?;
+        }
+        #[cfg(feature = "native-anyconnect")]
+        if let Some(session) = stop_native {
+            match disconnect_reason {
+                DisconnectReason::NetworkLost => session.cancel_for_network_lost(),
+                DisconnectReason::VpnRevoked => session.cancel_for_vpn_revoked(),
+                _ => session.cancel(),
+            }
+            let _ = session.join(Duration::from_secs(2));
+        }
+        Ok(true)
+    }
+
     /// Publish an Extension heartbeat from the exact native owner lifecycle.
     pub fn extension_tick(&self, attempt_id: &str) -> CoreResult<String> {
         let snapshot = self.tick()?;
@@ -1575,6 +1698,7 @@ impl SessionEngine {
         let stop = if matches!(
             inner.snapshot.lifecycle,
             ConnectionLifecycle::Connected
+                | ConnectionLifecycle::Reconnecting
                 | ConnectionLifecycle::Establishing
                 | ConnectionLifecycle::Disconnecting
         ) {
@@ -1617,6 +1741,7 @@ impl SessionEngine {
             && matches!(
                 inner.snapshot.lifecycle,
                 ConnectionLifecycle::Connected
+                    | ConnectionLifecycle::Reconnecting
                     | ConnectionLifecycle::Establishing
                     | ConnectionLifecycle::Disconnecting
             )
@@ -1643,6 +1768,7 @@ impl SessionEngine {
         }
         let session = inner.running_native.take();
         inner.pending_native = None;
+        inner.snapshot.disconnect_reason = DisconnectReason::Error;
         self.set_lifecycle_locked(inner, ConnectionLifecycle::Failed, Some(error.clone()));
         self.push_diag_locked(inner, "error", error.clone());
         Ok(session)
@@ -1657,6 +1783,7 @@ impl SessionEngine {
         if inner.platform_start_outcome == PlatformStartOutcome::Pending {
             inner.platform_start_outcome = PlatformStartOutcome::Failed;
         }
+        inner.snapshot.disconnect_reason = DisconnectReason::Error;
         self.set_lifecycle_locked(inner, ConnectionLifecycle::Failed, Some(error.clone()));
         self.push_diag_locked(inner, "error", error.clone());
         Ok(())
@@ -2008,25 +2135,44 @@ impl SessionEngine {
                 stats.mtu = inner.snapshot.stats.mtu;
             }
             inner.snapshot.stats = stats;
-            if matches!(
+            if is_ui && remote.lifecycle == ConnectionLifecycle::Reconnecting {
+                if matches!(
+                    inner.snapshot.lifecycle,
+                    ConnectionLifecycle::Connecting
+                        | ConnectionLifecycle::Authenticating
+                        | ConnectionLifecycle::Establishing
+                        | ConnectionLifecycle::Connected
+                ) {
+                    inner.snapshot.disconnect_reason = DisconnectReason::None;
+                    self.set_lifecycle_locked(inner, ConnectionLifecycle::Reconnecting, None);
+                    if inner.connected_at.is_none() {
+                        inner.connected_at = Some(Instant::now());
+                    }
+                }
+            } else if matches!(
                 inner.snapshot.lifecycle,
                 ConnectionLifecycle::Connecting
                     | ConnectionLifecycle::Authenticating
                     | ConnectionLifecycle::Establishing
+                    | ConnectionLifecycle::Reconnecting
             ) {
+                inner.snapshot.disconnect_reason = DisconnectReason::None;
                 self.set_lifecycle_locked(inner, ConnectionLifecycle::Connected, None);
                 if inner.connected_at.is_none() {
                     inner.connected_at = Some(Instant::now());
                 }
             }
         } else if starting {
-            if !inner.snapshot.lifecycle.is_active()
+            if !inner.snapshot.lifecycle.is_tunnel_live()
                 && !matches!(inner.snapshot.lifecycle, ConnectionLifecycle::Failed)
             {
                 self.set_lifecycle_locked(inner, ConnectionLifecycle::Establishing, None);
             }
         } else if remote_attempt_matches && remote.start_outcome == PlatformStartOutcome::Cancelled
         {
+            if remote.disconnect_reason != DisconnectReason::None {
+                inner.snapshot.disconnect_reason = remote.disconnect_reason;
+            }
             if !matches!(inner.snapshot.lifecycle, ConnectionLifecycle::Failed) {
                 self.set_lifecycle_locked(inner, ConnectionLifecycle::Disconnected, None);
                 inner.connected_at = None;
@@ -2035,6 +2181,11 @@ impl SessionEngine {
             || matches!(remote.lifecycle, ConnectionLifecycle::Failed)
             || remote.last_error.is_some()
         {
+            if remote.disconnect_reason != DisconnectReason::None {
+                inner.snapshot.disconnect_reason = remote.disconnect_reason;
+            } else {
+                inner.snapshot.disconnect_reason = DisconnectReason::Error;
+            }
             if !matches!(
                 inner.snapshot.lifecycle,
                 ConnectionLifecycle::Failed | ConnectionLifecycle::Disconnected
@@ -2051,9 +2202,14 @@ impl SessionEngine {
             && (was_running || was_starting)
             && matches!(
                 inner.snapshot.lifecycle,
-                ConnectionLifecycle::Connected | ConnectionLifecycle::Establishing
+                ConnectionLifecycle::Connected
+                    | ConnectionLifecycle::Reconnecting
+                    | ConnectionLifecycle::Establishing
             )
         {
+            if remote.disconnect_reason != DisconnectReason::None {
+                inner.snapshot.disconnect_reason = remote.disconnect_reason;
+            }
             self.set_lifecycle_locked(inner, ConnectionLifecycle::Disconnected, None);
             inner.connected_at = None;
         }
@@ -2095,6 +2251,7 @@ impl SessionEngine {
             },
             lifecycle: inner.snapshot.lifecycle,
             last_error: inner.snapshot.last_error.clone(),
+            disconnect_reason: inner.snapshot.disconnect_reason,
             assigned_ip: inner.snapshot.stats.assigned_ip.clone(),
             gateway: inner.snapshot.stats.gateway.clone(),
             mtu: inner.snapshot.stats.mtu,

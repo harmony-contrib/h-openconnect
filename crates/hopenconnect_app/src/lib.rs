@@ -188,6 +188,10 @@ impl Application {
         self.reconnect.tick_engine(&self.engine)
     }
 
+    pub fn on_network_available(&self) -> Result<bool, AppError> {
+        self.reconnect.notify_network_available(&self.engine)
+    }
+
     pub async fn dispatch_json(&self, text: &str) -> Result<String, AppError> {
         let request: AppRequest = serde_json::from_str(text)?;
         Ok(serde_json::to_string(&self.dispatch(request).await)?)

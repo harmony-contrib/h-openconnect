@@ -2,6 +2,34 @@
 
 All notable changes to H-OpenConnect are documented in this file.
 
+## [2.1.0] - 2026-12-07
+
+### Added
+
+- Silently import server-pushed `<AnyConnectProfile>` XML profiles after
+  authentication with SHA-1 caching and host/profile update sync (via
+  `anyconnect 0.1.2`).
+- Synchronize VPN connection state on physical network changes, tearing down
+  stale tunnels immediately on link loss, seamlessly reconnecting on brief
+  switches, and supporting deferred reconnect for `connectOnDemand` profiles.
+
+### Changed
+
+- Migrated the NSH HarmonyOS interface to pure Rust on
+  `nsh-platform-harmonyos 0.8.0` and `nsh-core 0.8`, removing the TypeScript
+  UI bundle and significantly reducing package size.
+- Refined Phone, Pad, and 2-in-1 PC layouts, safe-area top inset handling,
+  badge wrapping, and accessibility labels.
+
+### Fixed
+
+- Eliminated the API 24+ first-time VPN authorization handoff deadlock by
+  dispatching the platform handoff concurrently with
+  `startVpnExtensionAbility` and cancelling pending waits cleanly on denial or
+  abort.
+- Filtered out VPN bearer interfaces when resolving the active physical
+  network ID during network monitoring.
+
 ## [2.0.1] - 2026-11-30
 
 ### Fixed

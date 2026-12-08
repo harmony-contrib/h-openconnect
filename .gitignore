@@ -29,7 +29,8 @@ sign-info/
 output/
 __pycache__/
 **/__pycache__/
-ui/nsh/.nsh/
+ui/rust/target/
+scripts/nsh-harmonyos-runner/target/
 entry/src/main/resources/rawfile/hopenconnect.bundle.js
 entry/src/main/resources/rawfile/hopenconnect.bundle.nshc
 entry/src/main/resources/rawfile/app.json

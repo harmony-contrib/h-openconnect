@@ -22,6 +22,8 @@ export declare function cancelAuthChallenge(): void
 /** Wake the in-process waiter parked in `wait_for_platform_change_event`. */
 export declare function cancelPlatformChangeWait(): void
 
+export declare function cancelPlatformVpnHandoff(attemptId: string): void
+
 export declare function cancelPlatformVpnStart(attemptId: string): boolean
 
 export declare function cancelUiRevisionWait(): void
@@ -75,6 +77,12 @@ export declare function isPlatformVpnIntentCurrent(intentEpoch: string): boolean
 
 export declare function isPlatformVpnStopCurrent(intentEpoch: string, attemptId: string): boolean
 
+export declare function notifyPlatformNetworkChanged(attemptId: string): boolean
+
+export declare function notifyPlatformNetworkLost(attemptId: string, reason: string): boolean
+
+export declare function notifyPlatformVpnLost(attemptId: string): boolean
+
 export declare function pendingAuthChallenge(): string
 
 export declare function preparePlatformVpnHandoff(attemptId: string): string
@@ -110,7 +118,7 @@ export declare function requestPlatformVpnStop(attemptId: string): boolean
 
 export declare function securePrivateFile(path: string): void
 
-export declare function sendPlatformVpnHandoff(ashmemFd: number, notificationFd: number, attemptId: string, optionsJson: string): Promise<void>
+export declare function sendPlatformVpnHandoff(ashmemFd: number, notificationFd: number, attemptId: string, optionsJson: string): Promise<boolean>
 
 export declare function setPlatformVpnFailed(attemptId: string, error: string): boolean
 
@@ -151,6 +159,7 @@ export declare class UiCommandSession {
   subscribeState(requestJson: string): string
   observeState(criticalOnly: boolean): string
   tickSession(): string
+  onNetworkAvailable(): boolean
   close(): void
 }
 

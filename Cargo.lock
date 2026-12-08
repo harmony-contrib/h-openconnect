@@ -13,9 +13,9 @@ dependencies = [
 
 [[package]]
 name = "anyconnect"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36f42ba06fabd2eacb03c910fb1e528f038a23711acc6d89a42752180af168e9"
+checksum = "737ed07eed5549d25777c2a05aa57b730efac3da6edb7c93d248f0b7540000ac"
 dependencies = [
  "anyconnect-sys",
  "hickory-resolver",
@@ -25,9 +25,9 @@ dependencies = [
 
 [[package]]
 name = "anyconnect-sys"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "423966cb8467034baa010a28751554a046329fe34cb5d427bd113b53c26ff109"
+checksum = "2b2925131fb0cda2f09fb8d7ddaf46c6085cdf397ff1c3e9b717f26e6b97b41c"
 dependencies = [
  "bindgen",
  "cc",
@@ -426,7 +426,7 @@ dependencies = [
 
 [[package]]
 name = "hopenconnect_app"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "hopenconnect_core",
  "serde",
@@ -438,11 +438,12 @@ dependencies = [
 
 [[package]]
 name = "hopenconnect_core"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyconnect",
  "libc",
  "ohos-ashmem-binding",
+ "roxmltree",
  "serde",
  "serde_json",
  "tempfile",
@@ -456,7 +457,7 @@ dependencies = [
 
 [[package]]
 name = "hopenconnect_ui"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "hopenconnect_app",
  "hopenconnect_core",
@@ -1045,6 +1046,12 @@ dependencies = [
  "untrusted",
  "windows-sys 0.52.0",
 ]
+
+[[package]]
+name = "roxmltree"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
 
 [[package]]
 name = "rustc-hash"

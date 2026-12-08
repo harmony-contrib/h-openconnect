@@ -20,6 +20,7 @@ mod platform_owner;
 mod platform_protect;
 mod platform_state;
 mod private_fs;
+mod server_profile;
 mod store;
 
 pub use platform_browser::{
@@ -38,8 +39,8 @@ pub use log_recording::{LogArchiveSummary, LogRecordingStatus};
 pub use model::{
     AuthChallenge, AuthChallengeReply, AuthField, AuthFieldChoice, AuthFieldKey, AuthFieldKind,
     AuthFieldValue, AuthGroupDiscovery, AuthMethod, ConnectRequest, ConnectionLifecycle,
-    ConnectionProfile, DiagnosticEntry, NetworkSnapshot, ProtocolKind, SessionSnapshot,
-    SessionStats, SoftwareToken, SplitTunnelMode, VpnOptions,
+    ConnectionProfile, DiagnosticEntry, DisconnectReason, NetworkSnapshot, ProtocolKind,
+    SessionSnapshot, SessionStats, SoftwareToken, SplitTunnelMode, VpnOptions,
 };
 pub use platform_state::PlatformStartOutcome;
 pub use store::{Preferences, ProfileStore};

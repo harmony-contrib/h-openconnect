@@ -2,9 +2,8 @@
 """Stage @nsh/harmonyos ArkTS sources inside target/ohos/arkts-deps/nsh.
 
 Resolves the ArkTS package bundled inside the pinned `nsh-platform-harmonyos`
-crate (or `NSH_HARMONYOS_ROOT` local override) and re-exports upstream
-`NativeAuthSession` and `SystemReply` so the app host consumes upstream's web
-sign-in sheet directly without duplicating any WebView auth UI.
+crate (or `NSH_HARMONYOS_ROOT` local override) and rewires its native `.so`
+type declaration path to `entry/src/main/cpp/types/libnsh_platform_harmonyos`.
 """
 import hashlib
 import json
@@ -51,20 +50,6 @@ manifest.write_text(
     )
 )
 
-# Re-export upstream NativeAuthSession & SystemReply from the staged @nsh/harmonyos index.
-index_file = target / 'index.ets'
-index_text = index_file.read_text()
-extra_exports = [
-    'export { NativeAuthSession } from "./src/main/ets/NativeAuthSession";',
-    'export { SystemReply } from "./src/main/ets/NativeSystem";',
-]
-for line in extra_exports:
-    if line not in index_text:
-        if not index_text.endswith('\n'):
-            index_text += '\n'
-        index_text += line + '\n'
-index_file.write_text(index_text)
-
 original_hash, staged_hash = hashlib.sha256(), hashlib.sha256()
 files = {}
 for staged in sorted(item for item in target.rglob('*') if item.is_file()):
@@ -86,7 +71,7 @@ package = json.loads(subprocess.check_output([
 ], text=True, timeout=30))
 
 sidecar = {
-    'format': 'HOpenConnect-matching-ArkTS-sources-v2',
+    'format': 'HOpenConnect-matching-ArkTS-sources-v3',
     'harmonyos': inputs['harmonyos'],
     'packages': [{
         'name': package['name'],

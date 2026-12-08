@@ -14,6 +14,7 @@ import { vpnExtension, VpnExtensionAbility } from "@kit.NetworkKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import hopenconnectUi from "libhopenconnect_ui.so";
 import { configureNativePlatformIdentity } from "../common/PlatformIdentity";
+import { TunnelNetworkMonitor } from "./NetworkMonitor";
 import {
   buildVpnConfig,
   HOpenPlatformSharedMemoryFds,
@@ -92,6 +93,7 @@ export default class HOpenConnectVpnExtensionAbility extends VpnExtensionAbility
   private pendingHandoffAttemptId: string = "";
   private activeAttemptId: string = "";
   private heartbeatTimer: number = -1;
+  private networkMonitor?: TunnelNetworkMonitor;
   private requestChain: Promise<void> = Promise.resolve();
   private pendingPlatformOperation?: Promise<void>;
   private pendingPlatformOperationConnection?: vpnExtension.VpnConnection;
@@ -113,6 +115,7 @@ export default class HOpenConnectVpnExtensionAbility extends VpnExtensionAbility
     hilog.info(LOG_DOMAIN, LOG_TAG, "onDestroy");
     this.requestGeneration += 1;
     this.pendingHandoffAttemptId = "";
+    this.stopNetworkMonitor();
     this.stopHeartbeat();
     this.stopPlatformSubscription();
     this.destroyVpn().catch((err: Error): void => {
@@ -350,8 +353,9 @@ export default class HOpenConnectVpnExtensionAbility extends VpnExtensionAbility
     }
 
     if (this.tunFd >= 0 && this.vpnConnection) {
-      if (boundLifecycle === "connected") {
+      if (boundLifecycle === "connected" || boundLifecycle === "reconnecting") {
         this.startHeartbeat(generation, attemptId);
+        this.startNetworkMonitor(generation, attemptId);
         hilog.info(LOG_DOMAIN, LOG_TAG, "healthy VPN rebound to shared memory");
         return;
       }
@@ -619,10 +623,11 @@ export default class HOpenConnectVpnExtensionAbility extends VpnExtensionAbility
     this.requireCurrentRequest(generation, attemptId, connection);
     hilog.info(LOG_DOMAIN, LOG_TAG, "native startVpn completed fd=%{public}d", fd);
     const lifecycle = this.extensionTick(attemptId);
-    if (lifecycle !== "connected") {
+    if (lifecycle !== "connected" && lifecycle !== "reconnecting") {
       throw new Error(`native VPN worker entered ${lifecycle}`);
     }
     this.startHeartbeat(generation, attemptId);
+    this.startNetworkMonitor(generation, attemptId);
   }
 
   private recordVpnFailureForAttempt(attemptId: string, message: string): void {
@@ -662,6 +667,71 @@ export default class HOpenConnectVpnExtensionAbility extends VpnExtensionAbility
     }
   }
 
+  private startNetworkMonitor(generation: number, attemptId: string): void {
+    this.stopNetworkMonitor();
+    if (!this.isCurrentRequest(generation, attemptId) || this.tunFd < 0) {
+      return;
+    }
+    const monitor = new TunnelNetworkMonitor({
+      onNetworkLost: (reason: string): void => {
+        if (!this.isCurrentRequest(generation, attemptId)) {
+          return;
+        }
+        try {
+          hopenconnectUi.notifyPlatformNetworkLost(attemptId, reason);
+        } catch (err) {
+          hilog.warn(
+            LOG_DOMAIN,
+            LOG_TAG,
+            "notify network lost failed %{public}s",
+            describeError(err),
+          );
+        }
+        this.reconcileExtensionTerminal();
+      },
+      onNetworkChanged: (): void => {
+        if (!this.isCurrentRequest(generation, attemptId)) {
+          return;
+        }
+        try {
+          hopenconnectUi.notifyPlatformNetworkChanged(attemptId);
+        } catch (err) {
+          hilog.warn(
+            LOG_DOMAIN,
+            LOG_TAG,
+            "notify network changed failed %{public}s",
+            describeError(err),
+          );
+        }
+      },
+      onVpnLost: (): void => {
+        if (!this.isCurrentRequest(generation, attemptId)) {
+          return;
+        }
+        try {
+          hopenconnectUi.notifyPlatformVpnLost(attemptId);
+        } catch (err) {
+          hilog.warn(
+            LOG_DOMAIN,
+            LOG_TAG,
+            "notify tunnel lost failed %{public}s",
+            describeError(err),
+          );
+        }
+        this.reconcileExtensionTerminal();
+      },
+    });
+    this.networkMonitor = monitor;
+    monitor.start();
+  }
+
+  private stopNetworkMonitor(): void {
+    if (this.networkMonitor) {
+      this.networkMonitor.stop();
+      this.networkMonitor = undefined;
+    }
+  }
+
   private reconcileExtensionTerminal(): void {
     if (this.tunFd < 0 || this.activeAttemptId.length === 0) {
       return;
@@ -680,6 +750,7 @@ export default class HOpenConnectVpnExtensionAbility extends VpnExtensionAbility
     if (lifecycle !== "disconnected" && lifecycle !== "failed" && lifecycle !== "stopping") {
       return;
     }
+    this.stopNetworkMonitor();
     this.stopHeartbeat();
     // Freeze the old owner before cleanup starts. The UI may publish an
     // automatic-reconnect attempt immediately after observing this terminal
@@ -768,6 +839,7 @@ export default class HOpenConnectVpnExtensionAbility extends VpnExtensionAbility
   }
 
   private async destroyVpn(): Promise<void> {
+    this.stopNetworkMonitor();
     this.stopHeartbeat();
     this.stopPlatformSubscription();
     const connection = this.vpnConnection;

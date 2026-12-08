@@ -1,4 +1,4 @@
-"""Record the HarmonyOS NSH backend and CLI build inputs."""
+"""Record the HarmonyOS pure-Rust NSH backend and UI crate build inputs."""
 import argparse
 import hashlib
 import json
@@ -9,6 +9,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER_DIR = ROOT / 'scripts/nsh-harmonyos-runner'
 RUNNER_MANIFEST = RUNNER_DIR / 'Cargo.toml'
+RUST_UI_DIR = ROOT / 'ui/rust'
 OHOS_TARGET = 'aarch64-unknown-linux-ohos'
 
 
@@ -33,7 +34,7 @@ def _hash_tree(root: Path, base: Path | None = None) -> tuple[str, int]:
         current = Path(directory)
         children[:] = [name for name in children if name not in generated]
         files.extend(current / name for name in names if name != '.DS_Store')
-    digest = hashlib.sha256(b'HOpenConnect-NSH-OHOS-source-v2\0')
+    digest = hashlib.sha256(b'HOpenConnect-NSH-OHOS-source-v3\0')
     for filename in sorted(files):
         relative = os.fsencode(filename.relative_to(base))
         digest.update(relative + b'\0')
@@ -54,18 +55,22 @@ def _git_identity(path: Path) -> dict:
         [*git, 'status', '--porcelain=v1', '--untracked-files=normal'], timeout=30
     )
     dirty = bool(status.splitlines())
-    digest = hashlib.sha256(b'HOpenConnect-NSH-worktree-v2\0' + revision.encode() + b'\0')
+    digest = hashlib.sha256(b'HOpenConnect-NSH-worktree-v3\0' + revision.encode() + b'\0')
     digest.update(
         subprocess.check_output([*git, 'diff', '--no-ext-diff', '--no-textconv', 'HEAD', '--binary'], timeout=30)
     )
     arkts_sha, arkts_count = _hash_tree(_arkts_dir(path), path)
+    ui_sha, ui_count = _hash_tree(RUST_UI_DIR, RUST_UI_DIR)
     digest.update(b'\0NSH-OHOS-arkts\0' + arkts_sha.encode())
+    digest.update(b'\0NSH-OHOS-rust-ui\0' + ui_sha.encode())
     return {
         'sourceKind': 'local-checkout',
         'revision': revision,
         'dirty': dirty,
         'arktsSha256': arkts_sha,
         'arktsFileCount': arkts_count,
+        'rustUiSha256': ui_sha,
+        'rustUiFileCount': ui_count,
         'worktreeSha256': digest.hexdigest(),
     }
 
@@ -92,8 +97,9 @@ def _crates_io_inputs() -> dict:
     harmonyos_root = Path(harmonyos_pkg['manifest_path']).resolve(strict=True).parent
     arkts_dir = _arkts_dir(harmonyos_root)
     arkts_sha, arkts_count = _hash_tree(arkts_dir, harmonyos_root)
+    ui_sha, ui_count = _hash_tree(RUST_UI_DIR, RUST_UI_DIR)
 
-    runner_digest = hashlib.sha256(b'HOpenConnect-NSH-runner-v2\0')
+    runner_digest = hashlib.sha256(b'HOpenConnect-NSH-runner-v3\0')
     for name in ('Cargo.toml', 'Cargo.lock', 'lib.rs', 'build.rs'):
         file_path = RUNNER_DIR / name
         if file_path.is_file():
@@ -101,11 +107,12 @@ def _crates_io_inputs() -> dict:
     runner_sha = runner_digest.hexdigest()
 
     combined = hashlib.sha256(
-        b'HOpenConnect-NSH-crates-io-v2\0'
+        b'HOpenConnect-NSH-crates-io-v3\0'
         + harmonyos_pkg['version'].encode() + b'\0'
         + nsh_core_pkg['version'].encode() + b'\0'
         + runner_sha.encode() + b'\0'
-        + arkts_sha.encode()
+        + arkts_sha.encode() + b'\0'
+        + ui_sha.encode()
     ).hexdigest()
 
     resolved_crates = {
@@ -114,7 +121,7 @@ def _crates_io_inputs() -> dict:
             'nsh-platform-harmonyos',
             'nsh-core',
             'nsh-engine',
-            'nsh-base',
+            'hopenconnect-nsh',
             'ohos-display-binding',
             'ohos-arkui-binding',
             'ohos-enum-derive',
@@ -127,7 +134,7 @@ def _crates_io_inputs() -> dict:
         'harmonyosVersion': harmonyos_pkg['version'],
         'nshCoreVersion': nsh_core_pkg['version'],
         'nshRevision': f"nsh-platform-harmonyos-{harmonyos_pkg['version']}",
-        'hostModel': 'native-ui-context',
+        'hostModel': 'pure-rust-linked-app',
         'harmonyos': {
             'sourceKind': 'crates-io',
             'version': harmonyos_pkg['version'],
@@ -135,6 +142,8 @@ def _crates_io_inputs() -> dict:
             'runnerSha256': runner_sha,
             'arktsSha256': arkts_sha,
             'arktsFileCount': arkts_count,
+            'rustUiSha256': ui_sha,
+            'rustUiFileCount': ui_count,
             'worktreeSha256': combined,
             'resolvedCrates': resolved_crates,
         },
@@ -155,16 +164,16 @@ def resolve_inputs() -> dict:
         return {
             'harmonyosRoot': str(harmonyos_root),
             'harmonyosVersion': version,
-            'nshCoreVersion': '0.7.2',
+            'nshCoreVersion': '0.8.1',
             'nshRevision': identity['revision'] + ('+dirty' if identity['dirty'] else ''),
-            'hostModel': 'native-ui-context',
+            'hostModel': 'pure-rust-linked-app',
             'harmonyos': identity,
         }
     return _crates_io_inputs()
 
 
 def verify_source_identity(recorded: dict, current: dict) -> None:
-    """Reject missing fingerprints and any changes to the backend inputs."""
+    """Reject missing fingerprints and any changes to the backend or Rust UI inputs."""
     if not recorded.get('harmonyos', {}).get('worktreeSha256'):
         raise ValueError('NSH SDK has no recorded backend digest; rebuild before reuse')
     if {key: recorded.get(key) for key in current} != current:

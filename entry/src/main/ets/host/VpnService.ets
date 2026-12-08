@@ -220,6 +220,13 @@ export class VpnService {
       hilog.error(LOG_DOMAIN, LOG_TAG, "request tunnel start failed %{public}s", message);
       throw new Error(message);
     } finally {
+      if (attemptId.length > 0) {
+        try {
+          hopenconnectUi.cancelPlatformVpnHandoff(attemptId);
+        } catch (_cancelErr) {
+          // ignore
+        }
+      }
       if (this.activeVpnStartAttemptId === attemptId) {
         this.activeVpnStartAttemptId = "";
       }
