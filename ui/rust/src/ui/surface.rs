@@ -2,7 +2,7 @@ use nsh_core::prelude::*;
 
 use crate::locale::split_rate;
 use crate::ui::context::use_app;
-use crate::ui::icons::{IconName, icon};
+use crate::ui::icons::{IconName, icon, spinner};
 use crate::ui::tokens::{
     Palette, StatusTone, control_row, font_note, font_section, font_sm, font_xl, font_xs, pointer,
     radius, radius_card, spacing,
@@ -438,15 +438,11 @@ pub fn alert(
                     on_dismiss();
                 }
             })
-            .child(icon(
-                if loading {
-                    IconName::LoaderCircle
-                } else {
-                    IconName::X
-                },
-                15.0,
-                Palette::MUTED,
-            ));
+            .child(if loading {
+                spinner(15.0, Palette::MUTED)
+            } else {
+                icon(IconName::X, 15.0, Palette::MUTED)
+            });
         row = row.child(btn);
     }
 
@@ -678,7 +674,7 @@ pub fn loading_view(label_text: String) -> AnyElement {
         .justify_center()
         .gap(px(spacing::SM))
         .p(px(spacing::XL))
-        .child(icon(IconName::LoaderCircle, 20.0, Palette::MUTED))
+        .child(spinner(20.0, Palette::MUTED))
         .child(
             text(label_text)
                 .text_size(px(font_note()))
