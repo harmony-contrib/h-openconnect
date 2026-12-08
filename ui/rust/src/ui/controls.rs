@@ -4,7 +4,7 @@ use nsh_core::element::input;
 use nsh_core::prelude::*;
 
 use crate::ui::context::{ConfirmRequest, use_app};
-use crate::ui::icons::{IconName, icon};
+use crate::ui::icons::{IconName, icon, spinner};
 use crate::ui::tokens::{
     Palette, StatusTone, control_field, control_height, control_small, font_note, font_sm, font_xs,
     pointer, radius, radius_card, radius_control, spacing,
@@ -167,11 +167,7 @@ pub fn action_button(props: ActionProps) -> AnyElement {
     }
 
     if props.loading {
-        btn = btn.child(icon(
-            IconName::LoaderCircle,
-            if props.small { 14.0 } else { 16.0 },
-            fg,
-        ));
+        btn = btn.child(spinner(if props.small { 14.0 } else { 16.0 }, fg));
     } else if let Some(ic) = props.icon {
         btn = btn.child(icon(ic, if props.small { 14.0 } else { 16.0 }, fg));
     }

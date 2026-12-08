@@ -14,7 +14,7 @@ use crate::ui::controls::{
     ActionProps, ActionTone, FieldProps, action_button, actions_row, check_row, select_field,
     text_field,
 };
-use crate::ui::icons::{IconName, icon};
+use crate::ui::icons::{IconName, icon, spinner};
 use crate::ui::surface::{body_container, card, hint, separator};
 use crate::ui::tokens::{Palette, control_field, radius_control, spacing};
 
@@ -531,15 +531,18 @@ pub fn profile_editor_page(profile_id: Option<String>) -> AnyElement {
                                             dg_run();
                                         }
                                     })
-                                    .child(icon(
-                                        if g_loading {
-                                            IconName::LoaderCircle
-                                        } else {
-                                            IconName::RefreshCw
-                                        },
-                                        if is_desktop() { 14.0 } else { 17.0 },
-                                        Palette::TEXT,
-                                    ))
+                                    .child(if g_loading {
+                                        spinner(
+                                            if is_desktop() { 14.0 } else { 17.0 },
+                                            Palette::TEXT,
+                                        )
+                                    } else {
+                                        icon(
+                                            IconName::RefreshCw,
+                                            if is_desktop() { 14.0 } else { 17.0 },
+                                            Palette::TEXT,
+                                        )
+                                    })
                             }
                         })),
                 )

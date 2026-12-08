@@ -249,6 +249,44 @@ pub fn icon(name: IconName, icon_size: f32, adaptive: AdaptiveColor) -> AnyEleme
     icon_with_stroke(name, icon_size, adaptive, 1.9)
 }
 
+/// Continuously rotating loading indicator driven by NSH's native UI-thread
+/// animation graph (`bind_rotate` 0° -> 360° linear loop). Respects system
+/// reduce-motion preference and stops automatically when unmounted.
+pub fn spinner(icon_size: f32, adaptive: AdaptiveColor) -> AnyElement {
+    let angle = animated_value(0.0);
+    let anim = Animation::timing(&angle, 360.0, Timing::new(900.0, Easing::Linear))
+        .looped(None)
+        .reset_before_iteration(true);
+
+    let anim_eff = anim.clone();
+    let angle_eff = angle.clone();
+    effect(move || {
+        if reduce_motion() {
+            anim_eff.stop();
+            angle_eff.set(0.0);
+        } else {
+            let _ = anim_eff.start();
+        }
+    });
+
+    let anim_clean = anim.clone();
+    cleanup(move || {
+        anim_clean.stop();
+    });
+
+    view()
+        .role(AccessibilityRole::Progressbar)
+        .w(px(icon_size))
+        .h(px(icon_size))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .pointer_events(PointerEvents::None)
+        .bind_rotate(&angle)
+        .child(icon(IconName::LoaderCircle, icon_size, adaptive))
+        .into_element()
+}
+
 pub fn icon_with_stroke(
     name: IconName,
     icon_size: f32,

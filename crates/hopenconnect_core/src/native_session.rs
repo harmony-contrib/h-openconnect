@@ -746,19 +746,22 @@ fn handle_auth_form(
         "processed server authentication form without logging credential values"
     );
     if can_submit_automatically && state.was_automatically_submitted(&fingerprint) {
-        let message = if let Some(hidden_follow_up) = state.hidden_follow_up_without_input() {
-            let server_detail = server_error
-                .as_deref()
-                .filter(|detail| !detail.trim().is_empty())
-                .map(|detail| format!("；网关原始响应：{detail}"))
-                .unwrap_or_default();
-            format!(
-                "服务器在二次认证表单 {hidden_follow_up:?} 中只提供了隐藏字段，没有提供可见的验证码 option，随后又返回 main；已停止重放登录密码以避免再次触发短信{server_detail}"
-            )
-        } else {
-            "服务器再次返回了同一认证表单，已停止自动提交以避免重复发送短信；main/password 仍按登录密码处理".to_owned()
-        };
-        return auth_form_failure(auth_form_error, message);
+        let hidden_follow_up = state.hidden_follow_up_without_input();
+        tracing::warn!(
+            target: "hopenconnect_core::auth",
+            form_id = form_id.as_deref().unwrap_or(""),
+            hidden_follow_up = hidden_follow_up.unwrap_or(""),
+            has_server_error = server_error.as_deref().is_some_and(|s| !s.trim().is_empty()),
+            "stopping repeated automatic auth form submission to prevent duplicate OTP/SMS triggers"
+        );
+        return auth_form_failure(
+            auth_form_error,
+            repeated_auth_form_message(
+                hidden_follow_up,
+                server_error.as_deref(),
+                message.as_deref(),
+            ),
+        );
     }
 
     let values = if can_submit_automatically {
@@ -775,8 +778,7 @@ fn handle_auth_form(
         if user_input_fields.is_empty() {
             return auth_form_failure(
                 auth_form_error,
-                "服务器返回了未满足的登录表单；只有明确的 challenge option 才允许收集验证码"
-                    .to_owned(),
+                unsatisfied_auth_form_message(server_error.as_deref(), message.as_deref()),
             );
         }
         let challenge = AuthChallenge {
@@ -1043,6 +1045,59 @@ fn auth_form_failure(
     anyconnect::AuthFormResult::Error
 }
 
+fn gateway_auth_detail(server_error: Option<&str>, form_message: Option<&str>) -> Option<String> {
+    if let Some(detail) = server_error.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(detail.to_owned());
+    }
+    let msg = form_message.map(str::trim).filter(|s| !s.is_empty())?;
+    if is_generic_login_prompt(msg) {
+        return None;
+    }
+    Some(msg.to_owned())
+}
+
+fn is_generic_login_prompt(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    (lower.contains("enter your username") && lower.contains("password"))
+        || lower == "please enter your credentials."
+        || lower == "please enter your credentials"
+        || message == "请输入用户名和密码"
+        || message == "请输入账号和密码"
+}
+
+fn repeated_auth_form_message(
+    hidden_follow_up: Option<&str>,
+    server_error: Option<&str>,
+    form_message: Option<&str>,
+) -> String {
+    let detail = gateway_auth_detail(server_error, form_message);
+    if hidden_follow_up.is_some() {
+        match detail {
+            Some(detail) => format!(
+                "二次验证未能继续（{detail}）；服务端未返回验证码输入框，已停止重试以避免重复发送验证码"
+            ),
+            None => "二次验证未能继续：服务端未返回验证码输入框并要求重新登录，已停止重试以避免重复发送验证码".to_owned(),
+        }
+    } else {
+        match detail {
+            Some(detail) => {
+                format!("认证未通过（{detail}）；已停止自动重试以避免重复发送验证码，请重新连接")
+            }
+            None => {
+                "认证未通过，服务端要求重新登录；已停止自动重试以避免重复发送验证码，请重新连接"
+                    .to_owned()
+            }
+        }
+    }
+}
+
+fn unsatisfied_auth_form_message(server_error: Option<&str>, form_message: Option<&str>) -> String {
+    match gateway_auth_detail(server_error, form_message) {
+        Some(detail) => format!("无法自动完成登录（{detail}），请检查账号和密码配置后重试"),
+        None => "登录表单缺少必填项，请检查账号和密码配置后重试".to_owned(),
+    }
+}
+
 fn snapshot_form_fields(
     form: &mut anyconnect::AuthForm<'_>,
     form_id: Option<&str>,
@@ -1212,6 +1267,9 @@ fn is_failover_eligible(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     if lower.contains("cancel")
         || lower.contains("认证已取消")
+        || lower.contains("认证未通过")
+        || lower.contains("二次验证未能继续")
+        || lower.contains("无法自动完成登录")
         || lower.contains("credential")
         || lower.contains("password")
         || lower.contains("status 1")

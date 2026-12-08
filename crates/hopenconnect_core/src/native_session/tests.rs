@@ -226,3 +226,32 @@ fn third_consecutive_empty_authentication_form_is_rejected() {
     assert!(state.accept_form(true));
     assert!(state.accept_form(false));
 }
+
+#[test]
+fn repeated_auth_form_message_surfaces_gateway_error_and_hides_generic_prompts() {
+    let with_error = repeated_auth_form_message(
+        None,
+        Some("短信验证码错误"),
+        Some("Please enter your username and password."),
+    );
+    assert!(with_error.contains("短信验证码错误"));
+    assert!(!with_error.contains("main/password"));
+    assert!(!is_failover_eligible(&with_error));
+
+    let with_message_only = repeated_auth_form_message(None, None, Some("验证码已过期，请重试"));
+    assert!(with_message_only.contains("验证码已过期，请重试"));
+
+    let with_generic_prompt =
+        repeated_auth_form_message(None, None, Some("Please enter your username and password."));
+    assert!(!with_generic_prompt.contains("Please enter your username"));
+    assert!(with_generic_prompt.contains("认证未通过"));
+
+    let hidden = repeated_auth_form_message(Some("challenge"), Some("RADIUS timeout"), None);
+    assert!(hidden.contains("RADIUS timeout"));
+    assert!(!hidden.contains("option"));
+    assert!(!is_failover_eligible(&hidden));
+
+    let unsatisfied = unsatisfied_auth_form_message(Some("账号已被锁定"), None);
+    assert!(unsatisfied.contains("账号已被锁定"));
+    assert!(!is_failover_eligible(&unsatisfied));
+}
